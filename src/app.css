@@ -2864,3 +2864,26 @@ th {
     animation: none !important;
   }
 }
+
+/* Narrow screens: the map's hint drops under its title and buttons instead of
+   being squeezed into a one-word column beside them. */
+@media (max-width: 40rem) {
+  .map-panel .panel-head {
+    flex-wrap: wrap;
+    row-gap: 0.375rem;
+  }
+
+  .map-panel .panel-head h2 {
+    margin-right: auto;
+  }
+
+  .map-panel .panel-head .hint {
+    order: 1;
+    flex: 1 0 100%;
+  }
+
+  .paper-head {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+}
