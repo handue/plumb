@@ -8,7 +8,12 @@ import {
 } from "./models";
 
 /** Routes that must be answered on the device or not at all. */
-const DEVICE_ONLY: Route[] = ["captureOffline", "photo", "summaryOffline"];
+const DEVICE_ONLY: Route[] = [
+  "captureOffline",
+  "photo",
+  "summaryOffline",
+  "judge",
+];
 
 /** One measured model call. Every value here is observed, never estimated. */
 export interface RunRecord {

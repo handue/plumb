@@ -22,6 +22,8 @@ export interface Kpi {
   label: string;
   value: string;
   detail: string;
+  /** A second detail line, shown only when there is something to say. */
+  note?: string;
 }
 
 function median(values: number[]): number | null {
@@ -97,10 +99,22 @@ export function computeKpis(findings: Finding[], log: CallRecord[]): Kpi[] {
     ...(cloudSummary > 0 ? [plural(cloudSummary, "summary call")] : []),
   ];
 
-  // A summary reads the whole visit, so it is not comparable with the calls
-  // on single notes and is left out of this figure.
+  // Findings the device drafted a judgment for and the cloud then reviewed.
+  const compared = findings.filter((finding) => finding.draft && finding.polish);
+  const severityKept = compared.filter(
+    (finding) => finding.draft!.severity === finding.polish!.severity,
+  ).length;
+
+  // A summary reads the whole visit, and a draft review is a second, longer
+  // call on a note that was already structured. Neither is comparable with
+  // the structure calls, so both are left out of this figure.
   const deviceTimes = calls
-    .filter((record) => record.tier === "on_device" && record.step !== "summary")
+    .filter(
+      (record) =>
+        record.tier === "on_device" &&
+        record.step !== "summary" &&
+        record.step !== "judge",
+    )
     .map((record) => record.ms);
   const deviceMedian = median(deviceTimes);
 
@@ -127,10 +141,14 @@ export function computeKpis(findings: Finding[], log: CallRecord[]): Kpi[] {
       key: "cloud-calls",
       label: "Cloud polish calls",
       value: String(cloudPolish),
+      // One detail block: the dock has a fixed height, so the agreement
+      // line takes the place of the filler text instead of adding to it.
       detail:
-        cloudExtra.length === 0
-          ? "Answered by the cloud model"
-          : `Plus ${cloudExtra.join(" and ")} answered in cloud`,
+        compared.length > 0
+          ? `${cloudExtra.length === 0 ? "" : `Plus ${cloudExtra.join(" and ")}. `}Cloud kept the device's severity on ${severityKept} of ${plural(compared.length, "draft")}`
+          : cloudExtra.length === 0
+            ? "Answered by the cloud model"
+            : `Plus ${cloudExtra.join(" and ")} answered in cloud`,
     },
     {
       key: "device-latency",

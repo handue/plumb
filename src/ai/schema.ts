@@ -156,6 +156,40 @@ export const POLISH_SCHEMA = {
 
 export const POLISH_INSTRUCTIONS = `You are a site inspection report editor. You receive the visit type, one finding as JSON and the inspector's original note. Write one or two clear sentences for the report. Assign a severity. High: immediate danger to people or to the structure, or active water damage. Moderate: a defect or hazard that needs repair soon but is not an immediate danger, such as a trip hazard or a worn part. Low: cosmetic issues and routine maintenance. Set water_flag for leaks, damp or mold, and safety_flag for electrical, fire, structural or fall hazards. Use the given Area as the location and do not name a different one. Do not invent details that are not in the note.`;
 
+/**
+ * The per-call prompt of the polish step. The on-device draft of the same
+ * judgment is asked with the same prompt, so the two answers are comparable.
+ */
+export function polishPrompt(context: {
+  visitType: string;
+  /** The area the finding is filed under, which may not be the extracted one. */
+  area: string;
+  note: string;
+  extraction: Extraction;
+}): string {
+  return [
+    `Visit type: ${context.visitType}`,
+    `Area: ${context.area}`,
+    `Inspector's note: ${context.note}`,
+    `Extracted finding: ${JSON.stringify({ ...context.extraction, area: context.area })}`,
+  ].join("\n");
+}
+
+/**
+ * Where the cloud's answer differs from the on-device draft, in words. Only
+ * the severity and the safety flag are compared. Empty if the cloud kept both.
+ */
+export function draftChanges(draft: Polish, polish: Polish): string[] {
+  return [
+    ...(draft.severity !== polish.severity
+      ? [`severity ${draft.severity} to ${polish.severity}`]
+      : []),
+    ...(draft.safety_flag !== polish.safety_flag
+      ? [`safety concern ${polish.safety_flag ? "added" : "removed"}`]
+      : []),
+  ];
+}
+
 /** One finding as the summary step sees it. */
 export interface SummaryFinding {
   area: string;

@@ -17,6 +17,7 @@ import {
 import { loadRemoteModel } from "./ai/remote";
 import { APP_CHECK_BLOCKED, blocker, run } from "./ai/run";
 import {
+  draftChanges,
   extractionPrompt,
   GENERAL_AREA,
   parseExtraction,
@@ -24,6 +25,7 @@ import {
   parsePolish,
   parseSummary,
   PHOTO_PROMPT,
+  polishPrompt,
   SEVERITIES,
   summaryPrompt,
   type Extraction,
@@ -463,6 +465,8 @@ async function addBlankArea(): Promise<Area> {
 function refile(finding: Finding, areaId: string): void {
   finding.areaId = areaId;
   finding.areaSetByUser = true;
+  // A device draft was written for the old area too, so it goes as well.
+  finding.draft = null;
   if (finding.polish) {
     finding.polish = null;
     finding.polishError = null;
@@ -489,6 +493,7 @@ async function renameArea(areaId: string, raw: string): Promise<void> {
       `Merged into ${twin.name}: ${plural(moved.length, "finding")} moved.`,
     );
     sync(false);
+    for (const finding of moved) enqueueJudge(finding.id);
   } else {
     area.name = name;
     await saveArea(area);
@@ -553,6 +558,7 @@ async function moveFinding(findingId: string, areaId: string): Promise<void> {
   render();
   await saveFinding(finding);
   sync(false);
+  enqueueJudge(finding.id);
 }
 
 addAreaButton.addEventListener("click", () => {
@@ -599,6 +605,149 @@ function enqueue(
       if (document.body.dataset.view === "report") drawReport();
     }
   });
+}
+
+/**
+ * The finding's fields and area as a draft review reads them. One attempt is
+ * made per finding in each such state, in this session.
+ */
+const judgeTried = new Map<string, string>();
+/** Findings with a draft review call in flight, for the card and the rail. */
+const judging = new Set<string>();
+
+function judgeState(finding: Finding): string {
+  return JSON.stringify([finding.areaId, finding.note, finding.extraction]);
+}
+
+/**
+ * Queues an on-device draft of the cloud's judgment, if the cloud cannot be
+ * asked now, the on-device model is ready, and the finding has no draft and
+ * no earlier attempt for its current fields. It waits on the on-device
+ * queue, behind every note that is still waiting to be structured.
+ */
+function enqueueJudge(id: string): void {
+  const finding = findingById(id);
+  if (
+    !finding ||
+    !configured ||
+    isOnline() ||
+    availability !== "available" ||
+    finding.status !== "draft" ||
+    !finding.extraction ||
+    finding.draft ||
+    judgeTried.get(id) === judgeState(finding)
+  ) {
+    return;
+  }
+  const key = `judge:${id}`;
+  if (pendingSteps.has(key)) return;
+  pendingSteps.add(key);
+  const startedIn = generation;
+  const task = async (): Promise<void> => {
+    // Notes waiting to be structured go first: step back behind them.
+    if (
+      startedIn === generation &&
+      [...pendingSteps].some((step) => step.startsWith("structure:"))
+    ) {
+      structureQueue(task);
+      return;
+    }
+    try {
+      if (startedIn === generation) await judge(id);
+    } finally {
+      pendingSteps.delete(key);
+      renderFeed();
+      if (document.body.dataset.view === "report") drawReport();
+    }
+  };
+  structureQueue(task);
+}
+
+/**
+ * Asks the on-device model for a draft of the report sentence, severity and
+ * flags, with the cloud step's own instructions and prompt. Runs only while
+ * the app is offline. A failure leaves the finding as it was.
+ */
+async function judge(id: string): Promise<void> {
+  const finding = findingById(id);
+  if (
+    !finding ||
+    finding.status !== "draft" ||
+    !finding.extraction ||
+    finding.draft ||
+    !visit ||
+    !configured
+  ) {
+    return;
+  }
+  // Online, the cloud polishes directly and no draft is written.
+  if (isOnline()) return;
+  const state = judgeState(finding);
+  if (judgeTried.get(id) === state) return;
+
+  // No call is made while the model is not ready, so nothing is logged.
+  const blocked = await blocker("judge");
+  if (
+    blocked ||
+    findingById(id) !== finding ||
+    finding.status !== "draft" ||
+    finding.draft ||
+    isOnline() ||
+    judgeState(finding) !== state
+  ) {
+    return;
+  }
+  judgeTried.set(id, state);
+  // Read after the wait above, so the log names the cause that holds now.
+  const simulatedOffline = simulated;
+
+  const prompt = polishPrompt({
+    visitType: visit.typeLabel,
+    area: areaById(finding.areaId)?.name ?? finding.extraction.area,
+    note: finding.note,
+    extraction: finding.extraction,
+  });
+  const started = generation;
+  judging.add(id);
+  render();
+  const record = await run("judge", prompt);
+  judging.delete(id);
+  if (started !== generation) return;
+  // The call happened, so it is logged even if the finding was deleted.
+  await logCall(finding.seq, "judge", "judge", prompt, record, simulatedOffline);
+  const current = findingById(id);
+  if (current !== finding) {
+    render();
+    return;
+  }
+  if (judgeState(current) !== state) {
+    // Refiled while the call was in flight: the draft is for the old area.
+    // Run again in this queue slot, as the step is still marked as pending.
+    render();
+    return judge(id);
+  }
+  // Once the connection is back the cloud is asked directly, and its polish
+  // is the answer; a draft that arrives after that is not kept, so nothing
+  // is shown as changed by the cloud that was not there before it was asked.
+  if (
+    record.text !== null &&
+    !current.polish &&
+    current.status === "draft" &&
+    !isOnline()
+  ) {
+    try {
+      current.draft = {
+        ...parsePolish(record.text),
+        at: record.at,
+        // Offline only because of the demo control, not for real.
+        simulated: simulatedOffline && record.online,
+      };
+      await saveFinding(current);
+    } catch {
+      // Not in the expected fields: the finding stays as it was.
+    }
+  }
+  render();
 }
 
 async function logCall(
@@ -782,6 +931,9 @@ async function structure(id: string): Promise<void> {
 
   if (current.status === "draft" && isOnline()) {
     enqueue(polishQueue, "polish", id, polish);
+  } else {
+    // The cloud cannot be asked now: the device drafts the judgment.
+    enqueueJudge(id);
   }
   render();
 }
@@ -813,13 +965,12 @@ async function polish(id: string): Promise<void> {
 
   const areaAtStart = finding.areaId;
   const areaName = areaById(finding.areaId)?.name ?? finding.extraction.area;
-  const prompt = [
-    `Visit type: ${visit.typeLabel}`,
-    `Area: ${areaName}`,
-    `Inspector's note: ${finding.note}`,
-    // The area the finding is filed under, which may not be the extracted one.
-    `Extracted finding: ${JSON.stringify({ ...finding.extraction, area: areaName })}`,
-  ].join("\n");
+  const prompt = polishPrompt({
+    visitType: visit.typeLabel,
+    area: areaName,
+    note: finding.note,
+    extraction: finding.extraction,
+  });
 
   const started = generation;
   // Not streamed: in testing the cloud sent a JSON answer in two large
@@ -984,7 +1135,11 @@ function maybeSummarize(): void {
   }
   // Each polish changes the input, so wait for the steps in progress, and
   // for a busy cloud step that is about to be tried again.
-  if (pendingSteps.size > 0 || (online && retrySoon.size > 0)) {
+  // A draft review does not change the input, so it is not waited for.
+  if (
+    [...pendingSteps].some((step) => !step.startsWith("judge:")) ||
+    (online && retrySoon.size > 0)
+  ) {
     if (!current) {
       summaryStatus = "The summary is written once the notes in progress are done.";
     }
@@ -2097,16 +2252,23 @@ function renderCard(finding: Finding): HTMLLIElement {
   title.append(toggle);
   head.append(title);
   const polishing = finding.status === "polishing";
+  // The device's draft judgment, shown only until the cloud has answered.
+  const draft = finding.polish ? null : (finding.draft ?? null);
   const chip = el(
     "span",
     "chip",
-    polishing ? "Polishing" : (finding.polish?.severity ?? "Draft"),
+    polishing
+      ? "Polishing"
+      : (finding.polish?.severity ?? (draft ? `Draft: ${draft.severity}` : "Draft")),
   );
   chip.dataset.key = polishing
     ? "cloud"
     : finding.polish
       ? finding.polish.severity.toLowerCase()
-      : "draft";
+      : draft
+        ? draft.severity.toLowerCase()
+        : "draft";
+  if (draft && !polishing) chip.classList.add("chip-draft");
   head.append(chip);
   // A short violet edge marks the card the cloud has just rewritten.
   const flashAge = now - (polishedAt.get(finding.id) ?? -POLISH_FLASH_MS);
@@ -2136,8 +2298,34 @@ function renderCard(finding: Finding): HTMLLIElement {
       for (const flag of flags) list.append(el("li", undefined, flag));
       body.append(list);
     }
+    // Said only where the cloud's severity or safety flag differs.
+    const changes = finding.draft ? draftChanges(finding.draft, finding.polish) : [];
+    if (changes.length > 0) {
+      body.append(
+        el(
+          "p",
+          "card-change",
+          `Cloud changed the device draft: ${changes.join(", ")}`,
+        ),
+      );
+    }
     card.append(body);
   } else if (finding.extraction) {
+    if (draft) {
+      const body = el("div", "card-polish card-draft");
+      const sentence = el("p", "card-sentence");
+      sentence.append(el("b", "draft-tag", "Draft"), ` ${draft.sentence}`);
+      body.append(sentence);
+      const flags: string[] = [];
+      if (draft.safety_flag) flags.push("Safety concern");
+      if (draft.water_flag) flags.push("Water related");
+      if (flags.length > 0) {
+        const list = el("ul", "flags flags-draft");
+        for (const flag of flags) list.append(el("li", undefined, `Draft: ${flag}`));
+        body.append(list);
+      }
+      card.append(body);
+    }
     card.append(extractedFields(finding.extraction));
   } else if (finding.status === "structuring") {
     if (structuringOn.get(finding.id) === "in_cloud") {
@@ -2204,8 +2392,15 @@ function renderCard(finding: Finding): HTMLLIElement {
     addStep("Polishing in cloud", "in_cloud");
   } else if (finding.polish) {
     addStep("Polished in cloud", "in_cloud");
-  } else if (finding.status === "draft" && !isOnline()) {
-    addStep("Polish waits for a connection");
+  } else {
+    if (judging.has(finding.id)) {
+      addStep("Drafting review on device", "on_device");
+    } else if (draft) {
+      addStep("Draft review on device", "on_device");
+    }
+    if (finding.status === "draft" && !isOnline()) {
+      addStep("Cloud review waits for a connection");
+    }
   }
   if (finding.noteFromPhoto) addStep("Note drafted from a photo on device", "on_device");
   if (attached.length > 0) addStep(plural(attached.length, "photo"));
@@ -2356,6 +2551,7 @@ const STEP_LABELS: Record<CallRecord["step"], string> = {
   warmup: "Warm-up",
   structure: "Structure",
   polish: "Polish",
+  judge: "Draft review",
   photo: "Photo assist",
   summary: "Summary",
 };
@@ -2370,6 +2566,7 @@ function renderDock(): void {
         el("dd", "kpi-value", kpi.value),
         el("dd", "kpi-detail", kpi.detail),
       );
+      if (kpi.note) cell.append(el("dd", "kpi-detail", kpi.note));
       return cell;
     }),
   );
@@ -2403,7 +2600,10 @@ function renderDock(): void {
   const structuring = [...structuringOn.values()];
   rail.update(calls, {
     on_device:
-      warming || structuring.includes("on_device") || summaryOn === "on_device",
+      warming ||
+      structuring.includes("on_device") ||
+      summaryOn === "on_device" ||
+      judging.size > 0,
     in_cloud:
       structuring.includes("in_cloud") ||
       summaryOn === "in_cloud" ||
@@ -2545,6 +2745,8 @@ clearDialog.addEventListener("close", () => {
     summaryProblem = null;
     streaming.clear();
     structuringOn.clear();
+    judgeTried.clear();
+    judging.clear();
     selectedId = null;
     lastDeleted = null;
     for (const id of [...photoUrls.keys()]) forgetPhotoUrl(id);

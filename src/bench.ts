@@ -30,6 +30,7 @@ const ROUTE_LABELS: Record<Route, string> = {
   captureCloud: "Structure, cloud only",
   captureOffline: "Structure, device only",
   polish: "Polish in cloud",
+  judge: "Draft review, device only",
   photo: "Photo assist, device only",
   summary: "Summary, cloud preferred",
   summaryOffline: "Summary, device only",

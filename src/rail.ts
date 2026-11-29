@@ -4,6 +4,7 @@ const STEP_NAMES: Record<CallRecord["step"], string> = {
   warmup: "Warm-up",
   structure: "Structure",
   polish: "Polish",
+  judge: "Draft review",
   photo: "Photo assist",
   summary: "Summary",
 };

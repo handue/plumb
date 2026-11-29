@@ -1857,6 +1857,24 @@ main {
   font-size: 0.8125rem;
 }
 
+/* A device draft of the severity: outlined and dashed, never a filled chip. */
+.chip.chip-draft,
+:root[data-theme="light"] .chip.chip-draft {
+  background: transparent;
+  outline: 1.5px dashed currentColor;
+  outline-offset: -1.5px;
+  white-space: nowrap;
+}
+
+.paper .chip.chip-draft,
+:root[data-theme="light"] .paper .chip.chip-draft {
+  padding-inline: 0.375rem;
+  background: transparent;
+  outline-color: var(--key);
+  color: inherit;
+  font-size: 0.75rem;
+}
+
 .fields {
   display: flex;
   flex-wrap: wrap;
@@ -1931,6 +1949,29 @@ main {
   border-radius: 4px;
   color: var(--tone);
   font-weight: 500;
+  font-size: 0.8125rem;
+}
+
+.flags.flags-draft li {
+  border-style: dashed;
+}
+
+.card-draft {
+  padding-left: 0.625rem;
+  border-left: 2px dashed color-mix(in srgb, var(--device) 55%, transparent);
+}
+
+.draft-tag {
+  color: var(--device);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.card-change {
+  margin-top: 0.4375rem;
+  color: var(--muted);
   font-size: 0.8125rem;
 }
 

@@ -1,4 +1,4 @@
-import { SEVERITIES, type Severity } from "./ai/schema";
+import { draftChanges, SEVERITIES, type Severity } from "./ai/schema";
 import type { Preset } from "./presets";
 import type { Area, Finding, Photo, Visit, VisitSummary } from "./store";
 
@@ -17,10 +17,17 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
-/** High first, then Moderate, Low, and findings with no severity yet. */
+/**
+ * Reviewed findings first: High, then Moderate, Low. Then the findings the
+ * cloud has not reviewed, by the device's draft severity where there is one.
+ */
 function reportOrder(a: Finding, b: Finding): number {
   const rank = (finding: Finding): number =>
-    finding.polish ? SEVERITIES.indexOf(finding.polish.severity) : -1;
+    finding.polish
+      ? SEVERITIES.length + SEVERITIES.indexOf(finding.polish.severity)
+      : finding.draft
+        ? SEVERITIES.indexOf(finding.draft.severity)
+        : -1;
   return rank(b) - rank(a) || a.seq - b.seq;
 }
 
@@ -50,6 +57,9 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
 
   const polished = findings.filter((finding) => finding.polish);
   const waiting = findings.length - polished.length;
+  // Device drafts the cloud has not reviewed yet, and those it has.
+  const drafted = findings.filter((finding) => finding.draft && !finding.polish);
+  const compared = findings.filter((finding) => finding.draft && finding.polish);
   const count = (severity: Severity): number =>
     polished.filter((finding) => finding.polish?.severity === severity).length;
 
@@ -145,9 +155,21 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
       ? "No finding has been reviewed yet."
       : `${parts.join(", ")}.`,
   );
-  if (waiting > 0) {
+  if (waiting > 0 && drafted.length === 0) {
     sentence.append(
       ` ${plural(waiting, "finding")} ${waiting === 1 ? "has" : "have"} no severity yet and ${waiting === 1 ? "is" : "are"} marked as not reviewed.`,
+    );
+  } else if (waiting > 0) {
+    // Say what the list shows: a draft chip is not a "Not reviewed" chip.
+    const undrafted = waiting - drafted.length;
+    const marks = [
+      `${drafted.length} ${drafted.length === 1 ? "carries" : "carry"} a draft from the on-device model (marked Draft, not counted here)`,
+      ...(undrafted > 0
+        ? [`${undrafted} ${undrafted === 1 ? "is" : "are"} marked Not reviewed`]
+        : []),
+    ];
+    sentence.append(
+      ` ${plural(waiting, "finding")} ${waiting === 1 ? "has" : "have"} no cloud severity yet: ${marks.join(" and ")}.`,
     );
   }
   summary.append(sentence);
@@ -186,14 +208,22 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
   for (const finding of [...findings].sort(reportOrder)) {
     const item = el("li");
     const severity = finding.polish?.severity;
-    const chip = el("span", "chip", severity ?? "Not reviewed");
-    chip.dataset.key = severity ? severity.toLowerCase() : "draft";
+    const draft = finding.polish ? null : (finding.draft ?? null);
+    const chip = el(
+      "span",
+      "chip",
+      severity ?? (draft ? `Draft: ${draft.severity}` : "Not reviewed"),
+    );
+    chip.dataset.key = (severity ?? draft?.severity ?? "draft").toLowerCase();
+    if (draft) chip.classList.add("chip-draft");
 
     const body = el("div", "paper-finding");
     const lead = el("p");
     lead.append(el("b", undefined, `${areaName(finding)}. `));
     if (finding.polish) {
       lead.append(finding.polish.sentence);
+    } else if (draft) {
+      lead.append(draft.sentence);
     } else if (finding.extraction) {
       const { item: what, issue, size_cm, size_value, size_unit } =
         finding.extraction;
@@ -215,6 +245,22 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
     if (finding.polish?.safety_flag) flags.push("Safety concern");
     if (finding.polish?.water_flag) flags.push("Water related");
     if (flags.length > 0) body.append(el("p", "paper-flags", flags.join(", ")));
+    if (draft) {
+      const draftFlags = [
+        ...(draft.safety_flag ? ["Safety concern"] : []),
+        ...(draft.water_flag ? ["Water related"] : []),
+      ];
+      if (draftFlags.length > 0) {
+        body.append(el("p", "paper-flags", `Draft flags: ${draftFlags.join(", ")}`));
+      }
+      body.append(
+        el(
+          "p",
+          "paper-note",
+          "Draft wording and severity from the on-device model. Not reviewed by the cloud yet.",
+        ),
+      );
+    }
 
     body.append(el("p", "paper-note", `Inspector's note: "${finding.note}"`));
 
@@ -255,13 +301,32 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
       ? [`${simulated} with the connection switched off by the demo control (simulated offline)`]
       : []),
   ];
+  const simulatedNote = (list: Finding[]): string => {
+    const count = list.filter((finding) => finding.draft?.simulated).length;
+    return count > 0 ? ` (${count} with simulated offline)` : "";
+  };
+  const keptSeverity = compared.filter(
+    (finding) => finding.draft!.severity === finding.polish!.severity,
+  ).length;
+  const changed = compared.filter(
+    (finding) => draftChanges(finding.draft!, finding.polish!).length > 0,
+  ).length;
   const provenance = [
     `${onDevice} of ${plural(structured, "structured note")} ${onDevice === 1 ? "was" : "were"} turned into fields on the inspector's device${how.length > 0 ? `, ${how.join(" and ")}` : ""}.`,
     polished.length === 0
       ? "Report wording and severity are added by Gemini in the cloud once there is a connection."
       : waiting === 0
         ? "Report wording and severity were written by Gemini in the cloud. Both steps ran through Firebase AI Logic."
-        : `Report wording and severity for ${polished.length} of ${plural(findings.length, "finding")} were written by Gemini in the cloud; the rest show the captured fields and are marked Not reviewed. Both steps ran through Firebase AI Logic.`,
+        : `Report wording and severity for ${polished.length} of ${plural(findings.length, "finding")} were written by Gemini in the cloud; the rest show the captured fields${drafted.length > 0 ? " or a device draft" : ""} and are marked Not reviewed${drafted.length > 0 ? " or Draft" : ""}. Both steps ran through Firebase AI Logic.`,
+    ...(drafted.length > 0
+      ? [
+          `${plural(drafted.length, "finding")} ${drafted.length === 1 ? "has" : "have"} a draft sentence and severity written by the on-device model with no connection${simulatedNote(drafted)}, waiting for the cloud review.`,
+        ]
+      : compared.length > 0
+        ? [
+            `The on-device model drafted the judgment for ${plural(compared.length, "finding")} with no connection${simulatedNote(compared)}; the cloud kept the device's severity on ${keptSeverity} of ${compared.length} and changed its severity or safety flag on ${changed}.`,
+          ]
+        : []),
     ...(brief
       ? [
           brief.tier === "in_cloud"

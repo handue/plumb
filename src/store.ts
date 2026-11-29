@@ -56,6 +56,17 @@ export function compareAreas(a: Area, b: Area): number {
   return a.createdAt.localeCompare(b.createdAt);
 }
 
+/**
+ * The on-device model's draft of the cloud's judgment, written while the app
+ * was offline. Never the confirmed answer: the cloud's polish is.
+ */
+export interface Draft extends Polish {
+  /** ISO timestamp of the on-device call that wrote it. */
+  at: string;
+  /** True if the app was offline only by the "Simulate offline" control. */
+  simulated: boolean;
+}
+
 export interface Finding {
   id: string;
   /** Number shown on the pin and the card. */
@@ -80,6 +91,11 @@ export interface Finding {
   areaSetByUser: boolean;
   polish: Polish | null;
   polishError: string | null;
+  /**
+   * Draft judgment for the finding's current fields and area, if the device
+   * wrote one. Kept after the cloud polish lands, so the two can be compared.
+   */
+  draft?: Draft | null;
   /** True if the note began as a draft the on-device model wrote from a photo. */
   noteFromPhoto?: boolean;
 }
@@ -102,7 +118,7 @@ export interface CallRecord {
   id?: number;
   at: string;
   findingSeq: number;
-  step: "structure" | "polish" | "photo" | "warmup" | "summary";
+  step: "structure" | "polish" | "judge" | "photo" | "warmup" | "summary";
   /** Firebase AI Logic inference mode the call was made with. */
   mode: string;
   tier: Tier | null;

@@ -98,11 +98,31 @@ export const SUMMARY_ON_DEVICE: OnDeviceParams = {
   promptOptions: { responseConstraint: SUMMARY_SCHEMA },
 };
 
+/**
+ * The draft judgment on the device: the polish step's instructions and schema
+ * given to the on-device model, so its answer can be compared with the
+ * cloud's. Used only while the cloud cannot be asked.
+ */
+export const JUDGE_ON_DEVICE: OnDeviceParams = {
+  createOptions: {
+    expectedInputs: [{ type: "text", languages: ["en"] }],
+    expectedOutputs: [{ type: "text", languages: ["en"] }],
+    initialPrompts: [
+      {
+        role: "system",
+        content: [{ type: "text", value: POLISH_INSTRUCTIONS }],
+      },
+    ],
+  },
+  promptOptions: { responseConstraint: POLISH_SCHEMA },
+};
+
 export type Route =
   | "capture"
   | "captureCloud"
   | "captureOffline"
   | "polish"
+  | "judge"
   | "photo"
   | "summary"
   | "summaryOffline";
@@ -113,6 +133,7 @@ export const ROUTE_MODES: Record<Route, string> = {
   captureCloud: "ONLY_IN_CLOUD",
   captureOffline: "ONLY_ON_DEVICE",
   polish: "ONLY_IN_CLOUD",
+  judge: "ONLY_ON_DEVICE",
   photo: "ONLY_ON_DEVICE",
   summary: "PREFER_IN_CLOUD",
   summaryOffline: "ONLY_ON_DEVICE",
@@ -170,6 +191,9 @@ const cache = new Map<Route, GenerativeModel>();
  *   note must stay on the device. Never reaches the cloud.
  * - polish: ONLY_IN_CLOUD. Severity is a judgment call that stays with the
  *   cloud model, so it waits for a connection instead of falling back.
+ * - judge: ONLY_ON_DEVICE. A draft of that judgment while the app is offline,
+ *   with the polish instructions and schema. Never reaches the cloud; the
+ *   cloud's answer replaces it as the confirmed one after reconnecting.
  * - summary: PREFER_IN_CLOUD. The cloud writes the visit summary; if the
  *   request fails (no network, or any HTTP error answer such as 429 or
  *   403), the SDK asks the on-device model instead and does not report why.
@@ -249,6 +273,18 @@ export function getModel(route: Route): GenerativeModel {
       model = getGenerativeModel(ai, {
         mode: InferenceMode.ONLY_ON_DEVICE,
         onDeviceParams: SUMMARY_ON_DEVICE,
+      });
+      break;
+    case "judge":
+      // As for captureOffline: with no Prompt API the SDK would use the cloud.
+      if (!promptApi()) {
+        throw new Error(
+          "This browser has no on-device model, so a device-only call cannot run.",
+        );
+      }
+      model = getGenerativeModel(ai, {
+        mode: InferenceMode.ONLY_ON_DEVICE,
+        onDeviceParams: JUDGE_ON_DEVICE,
       });
       break;
     case "polish":
