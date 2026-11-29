@@ -34,6 +34,8 @@ export interface MapView {
   update(tiles: MapTile[], selectedId: string | null): void;
   /** Puts the caret in an area's name, with the name selected. */
   editName(areaId: string): void;
+  /** Puts away anything left open for editing, when the view is left. */
+  dismiss?(): void;
 }
 
 const ORIGIN_BADGES: Record<AreaOrigin, string> = {

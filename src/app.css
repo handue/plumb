@@ -818,7 +818,7 @@ main {
   min-width: 0;
 }
 
-/* Two views of one site map: the pressed half is the one on screen. */
+/* Three views of one site map: the pressed part is the one on screen. */
 .view-switch {
   display: inline-flex;
   flex: none;
@@ -833,8 +833,11 @@ main {
   border-radius: 6px 0 0 6px;
 }
 
-.view-switch button:last-child {
+.view-switch button + button {
   margin-left: -1px;
+}
+
+.view-switch button:last-child {
   border-radius: 0 6px 6px 0;
 }
 
@@ -849,6 +852,9 @@ main {
 }
 
 .map-panel[data-view="plan"] .tiles,
+.map-panel[data-view="plan"] .plan-flat,
+.map-panel[data-view="flat"] .tiles,
+.map-panel[data-view="flat"] .plan:not(.plan-flat),
 .map-panel[data-view="list"] .plan {
   display: none;
 }
@@ -1400,6 +1406,62 @@ main {
 .plan-svg.is-dragging .plan-room,
 .plan-svg.is-dragging .plan-pin {
   cursor: grabbing;
+}
+
+/* The flat plan: the same building from straight above. Floors meet with no
+   gap and carry no line of their own; the walls are drawn once, over them. */
+.plan-flat .plan-canvas {
+  padding-top: 0.5rem;
+}
+
+.plan-flat .plan-floor {
+  stroke: none;
+}
+
+.plan-flat .plan-room:hover .plan-floor {
+  fill: color-mix(
+    in srgb,
+    var(--wall) 9%,
+    color-mix(in srgb, var(--heat) var(--heat-fill), var(--raised))
+  );
+}
+
+.plan-flat .plan-wall {
+  fill: none;
+  stroke-width: 4;
+  stroke-linejoin: miter;
+}
+
+.plan-flat .plan-wall-low {
+  stroke-width: 2;
+  stroke-linecap: butt;
+}
+
+.plan-pencil {
+  visibility: hidden;
+  fill: none;
+  stroke: var(--edge);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 5;
+  pointer-events: none;
+}
+
+.plan-room.is-suggested .plan-pencil {
+  visibility: visible;
+}
+
+/* Seen from above a new room does not rise: it is inked in where it lies. */
+.plan-flat .plan-rise.is-new {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: plan-ink 480ms var(--ease-out) both;
+}
+
+@keyframes plan-ink {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
 }
 
 .plan-foot {
@@ -2648,7 +2710,8 @@ th {
   }
 
   /* The plan has no height of its own, so the stage gives it one. */
-  .map-panel[data-view="plan"] .map-stage {
+  .map-panel[data-view="plan"] .map-stage,
+  .map-panel[data-view="flat"] .map-stage {
     min-height: 24rem;
   }
 

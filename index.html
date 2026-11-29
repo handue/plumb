@@ -117,7 +117,8 @@
             <h2 id="map-title">Site map</h2>
             <p class="hint">Areas come from your notes. The layout is schematic, not a floor plan.</p>
             <div class="view-switch" role="group" aria-label="Site map view">
-              <button id="view-plan" type="button" aria-pressed="true">Plan</button>
+              <button id="view-plan" type="button" aria-pressed="true">3D</button>
+              <button id="view-flat" type="button" aria-pressed="false">2D</button>
               <button id="view-list" type="button" aria-pressed="false">List</button>
             </div>
             <button id="add-area" type="button">Add area</button>
@@ -125,6 +126,7 @@
 
           <div class="map-stage">
             <div id="plan" class="plan"></div>
+            <div id="plan2d" class="plan plan-flat"></div>
             <div id="tiles" class="tiles"></div>
             <div id="map-empty" class="map-empty">
               <p>

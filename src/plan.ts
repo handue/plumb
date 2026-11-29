@@ -1,16 +1,22 @@
 import type { MapHandlers, MapPin, MapTile, MapView } from "./map";
 import {
   corners,
+  fitFlatScale,
+  fitFlatWidth,
   fitScale,
+  layoutPills,
   nameEdge,
   packRooms,
   pillBox,
   pillWidth,
   pinSpots,
   project,
+  projectFlat,
   roomAt,
   staggerMarkers,
   unproject,
+  unprojectFlat,
+  type FlatMetrics,
   type Footprint,
   type Marker,
   type PillMetrics,
@@ -43,6 +49,30 @@ const TAG_TRACKING = 0.07;
 const TAG_LIMIT = 18;
 const NAME_SIZES = [15, 14, 13, 12, 11, 10];
 const NAME_TRACKING = 0.12;
+/** Width of a pill around its label text. */
+const TAG_CHROME = PILL.lead + TAG_OFFSET + TAG_PAD;
+
+// The flat plan: the same pills lying on the floor, seen from straight above.
+const FLAT: FlatMetrics = {
+  height: PILL.height,
+  gap: 4,
+  minLabel: TAG_CHROME + 34,
+};
+/** Free sheet around the building. */
+const FLAT_PAD = 10;
+/** From a wall to the nearest pill. */
+const FLAT_INSET = 9;
+/** Top of the room, kept for its name. */
+const FLAT_STRIP = 32;
+const FLAT_NAME_X = 12;
+const FLAT_NAME_Y = 22;
+/** How far inside the walls the focus, selection and drop outlines run. */
+const FLAT_MARK_INSET = 4;
+/** The dashed outline of a suggested room. */
+const FLAT_PENCIL_INSET = 6;
+
+/** "iso" is the tilted plan with standing markers, "flat" the top-down one. */
+export type PlanMode = "iso" | "flat";
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -83,17 +113,22 @@ function clip(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
 }
 
+/** The text cut short, with an ellipsis, until it is no wider than `room`. */
+function cutText(text: string, px: number, tracking: number, room: number): string {
+  let cut = text;
+  while (cut.length > 1 && textWidth(`${cut}…`, px, tracking) > room) {
+    cut = cut.slice(0, -1).trimEnd();
+  }
+  return `${cut}…`;
+}
+
 /** The room name at the largest size that fits, cut short if none does. */
 function fitName(name: string, room: number): { text: string; px: number } {
   for (const px of NAME_SIZES) {
     if (textWidth(name, px, NAME_TRACKING) <= room) return { text: name, px };
   }
   const px = NAME_SIZES[NAME_SIZES.length - 1];
-  let text = name;
-  while (text.length > 1 && textWidth(`${text}…`, px, NAME_TRACKING) > room) {
-    text = text.slice(0, -1).trimEnd();
-  }
-  return { text: `${text}…`, px };
+  return { text: cutText(name, px, NAME_TRACKING, room), px };
 }
 
 function clamp(value: number, low: number, high: number): number {
@@ -104,6 +139,8 @@ interface RoomParts {
   root: SVGGElement;
   floor: SVGPolygonElement;
   name: SVGTextElement;
+  /** Flat plan only: the dashed outline of a suggested room. */
+  pencil: SVGPolygonElement | null;
   /** Hover tooltip: the full name, since the drawn one may be cut short. */
   title: SVGTitleElement;
 }
@@ -121,6 +158,8 @@ interface PinParts {
   title: SVGTitleElement;
   /** Foot of the marker in drawing units. */
   foot: Point;
+  /** Scale the marker is drawn at. Below 1 only on a crowded flat plan. */
+  size: number;
   areaId: string;
 }
 
@@ -140,13 +179,21 @@ interface Drag {
 }
 
 /**
- * Draws the site as an isometric floor plan: one room per area, packed into a
- * single building, with the findings standing in their rooms as markers.
+ * Draws the site as a floor plan: one room per area, packed into a single
+ * building, with the findings in their rooms. In "iso" mode the plan is
+ * tilted and the findings stand in it as markers; in "flat" mode it is seen
+ * from straight above and they lie in it as pills. Both modes pack the rooms
+ * the same way, so a room is in the same place in each.
  * Rooms and markers are keyed by id and updated in place, so focus and the
  * one-time entrance of a new room survive a model call landing. The layout is
  * schematic: room order is the area order, not geography.
  */
-export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
+export function createPlan(
+  host: HTMLElement,
+  handlers: MapHandlers,
+  mode: PlanMode = "iso",
+): MapView {
+  const flat = mode === "flat";
   const canvas = el("div", "plan-canvas");
   const root = svg("svg", "plan-svg");
   root.setAttribute("role", "group");
@@ -161,7 +208,9 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
   const selectMark = svg("polygon", "plan-mark plan-mark-select");
   const dropMark = svg("polygon", "plan-mark plan-mark-drop");
   markLayer.append(focusMark, selectMark, dropMark);
-  root.append(slabLayer, floorLayer, markLayer, wallLayer, pinLayer);
+  // Seen from above the walls are lines, and the outlines go over them.
+  if (flat) root.append(floorLayer, wallLayer, markLayer, pinLayer);
+  else root.append(slabLayer, floorLayer, markLayer, wallLayer, pinLayer);
   canvas.append(root);
 
   // The toolbar is plain HTML under the drawing, so its controls stay upright.
@@ -211,13 +260,26 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
   let selectedRoom: string | null = null;
   let footprint: Footprint = packRooms([]);
   let scale = 1;
+  /** Flat plan only: the zoom along x, which may be more than `scale`. */
+  let scaleX = 1;
   let stage = FALLBACK_STAGE;
   let firstUpdate = true;
   let drag: Drag | null = null;
 
-  const at = (x: number, y: number, z = 0): Point => project(x, y, z, scale);
-  const outline = (room: RoomRect): string =>
-    points(corners(room).map(([x, y]) => at(x, y)));
+  const at = (x: number, y: number, z = 0): Point =>
+    flat ? projectFlat(x, y, scaleX, scale) : project(x, y, z, scale);
+  /** A room's floor in drawing units; `inset` pulls it in from the walls. */
+  const outline = (room: RoomRect, inset = 0): string =>
+    points(
+      corners(room).map(([x, y], corner) => {
+        const [sx, sy] = at(x, y);
+        return [
+          sx + (corner === 0 || corner === 3 ? inset : -inset),
+          sy + (corner < 2 ? inset : -inset),
+        ];
+      }),
+    );
+  const markInset = flat ? FLAT_MARK_INSET : 0;
   const rectOf = (areaId: string | null): RoomRect | undefined =>
     footprint.rooms.find((room) => room.id === areaId);
   const tileOf = (areaId: string | null): MapTile | undefined =>
@@ -246,9 +308,11 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     const rise = svg("g", "plan-rise");
     const floor = svg("polygon", "plan-floor");
     const name = svg("text", "plan-room-name");
-    name.setAttribute("text-anchor", "middle");
+    name.setAttribute("text-anchor", flat ? "start" : "middle");
     const title = svg("title");
     rise.append(floor, name);
+    const pencil = flat ? svg("polygon", "plan-pencil") : null;
+    if (pencil) rise.insertBefore(pencil, name);
     group.append(title, rise);
     if (entering()) {
       rise.classList.add("is-new");
@@ -256,7 +320,7 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
         once: true,
       });
     }
-    return { root: group, floor, name, title };
+    return { root: group, floor, name, pencil, title };
   }
 
   function buildPin(pin: MapPin): PinParts {
@@ -277,7 +341,9 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     num.setAttribute("text-anchor", "middle");
     const tag = svg("text", "plan-pin-tag");
     const title = svg("title");
-    body.append(shadow, stem, ring, pill, disc, num, tag);
+    // A pill lying on the floor has no stem and casts no shadow.
+    if (flat) body.append(ring, pill, disc, num, tag);
+    else body.append(shadow, stem, ring, pill, disc, num, tag);
     group.append(title, body);
     if (entering()) {
       body.classList.add("is-new");
@@ -296,6 +362,7 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
       tag,
       title,
       foot: [0, 0],
+      size: 1,
       areaId: "",
     };
   }
@@ -306,7 +373,8 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
   const isDragged = (kind: Drag["kind"], id: string): boolean =>
     drag !== null && drag.moved && drag.kind === kind && drag.id === id;
 
-  function drawRoom(parts: RoomParts, tile: MapTile, room: RoomRect, strip: number): void {
+  /** What a room says about itself, whichever way it is drawn. */
+  function describeRoom(parts: RoomParts, tile: MapTile, room: RoomRect): void {
     const { area, pins: inRoom, heat } = tile;
     const suggested = area.origin === "preset" && inRoom.length === 0;
     parts.root.classList.toggle("is-suggested", suggested);
@@ -319,6 +387,11 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     parts.root.setAttribute("aria-pressed", String(area.id === selectedRoom));
     setTitle(parts.title, area.name);
     parts.floor.setAttribute("points", outline(room));
+  }
+
+  function drawRoom(parts: RoomParts, tile: MapTile, room: RoomRect, strip: number): void {
+    const { area } = tile;
+    describeRoom(parts, tile, room);
 
     // The name lies on the floor, read along the longer front edge. `strip`
     // keeps it clear of the low wall that stands on that edge.
@@ -338,16 +411,39 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     );
   }
 
+  /** A room of the flat plan: the name is upright in its top left corner. */
+  function drawFlatRoom(parts: RoomParts, tile: MapTile, room: RoomRect): void {
+    describeRoom(parts, tile, room);
+    parts.pencil?.setAttribute("points", outline(room, FLAT_PENCIL_INSET));
+    const [x, y] = at(room.x, room.y);
+    const fitted = fitName(
+      tile.area.name,
+      Math.max(room.w * scaleX - 2 * FLAT_NAME_X, 24),
+    );
+    parts.name.textContent = fitted.text;
+    parts.name.setAttribute("font-size", String(fitted.px));
+    parts.name.setAttribute("x", (x + FLAT_NAME_X).toFixed(1));
+    parts.name.setAttribute("y", (y + FLAT_NAME_Y).toFixed(1));
+  }
+
   function tagText(pin: MapPin): string {
     return clip(pin.label, TAG_LIMIT);
   }
 
-  function drawPin(parts: PinParts, pin: MapPin, marker: Marker, standing: Standing): void {
+  function drawPin(
+    parts: PinParts,
+    pin: MapPin,
+    marker: Marker,
+    standing: Standing,
+    text = tagText(pin),
+    size = 1,
+  ): void {
     const { rise, collapsed } = standing;
     const flipped = standing.flipped && !collapsed;
     const width = pillWidth(marker, standing, PILL);
     const selected = pin.id === selectedPin;
     parts.foot = [marker.x, marker.y];
+    parts.size = size;
     parts.root.dataset.state = pin.state;
     parts.root.classList.toggle("is-selected", selected);
     parts.root.setAttribute("aria-label", `Finding ${pin.seq}: ${pin.label}`);
@@ -355,7 +451,8 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     parts.root.setAttribute("aria-pressed", String(selected));
     parts.root.setAttribute(
       "transform",
-      `translate(${marker.x.toFixed(1)} ${marker.y.toFixed(1)})`,
+      `translate(${marker.x.toFixed(1)} ${marker.y.toFixed(1)})` +
+        (size === 1 ? "" : ` scale(${size.toFixed(3)})`),
     );
     parts.stem.setAttribute("d", `M0 0V${-(rise - DISC)}`);
     const left = flipped ? PILL.lead - width : -PILL.lead;
@@ -374,7 +471,7 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     parts.num.textContent = String(pin.seq);
     parts.num.setAttribute("y", String(-rise + 5));
     // A collapsed marker had no room for its label: the tooltip carries it.
-    parts.tag.textContent = collapsed ? "" : tagText(pin);
+    parts.tag.textContent = collapsed ? "" : text;
     parts.tag.setAttribute("x", String(flipped ? -TAG_OFFSET : TAG_OFFSET));
     parts.tag.setAttribute("y", String(-rise + 5));
     parts.tag.setAttribute("text-anchor", flipped ? "end" : "start");
@@ -396,7 +493,7 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
 
   function showMark(mark: SVGPolygonElement, areaId: string | null): void {
     const room = rectOf(areaId);
-    if (room) mark.setAttribute("points", outline(room));
+    if (room) mark.setAttribute("points", outline(room, markInset));
     mark.toggleAttribute("data-on", room !== undefined);
   }
 
@@ -434,34 +531,38 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     remove.hidden = inRoom.length > 0;
   }
 
-  function draw(): void {
-    host.classList.toggle("is-empty", tiles.length === 0);
-    if (!tileOf(selectedRoom)) selectedRoom = null;
+  /** The room's group, built if new, at its place in the tab order. */
+  function seatRoom(areaId: string, index: number): RoomParts {
+    let parts = rooms.get(areaId);
+    if (!parts) {
+      parts = buildRoom(areaId);
+      rooms.set(areaId, parts);
+    }
+    // Tab order follows the area order. A room being dragged stays on top.
+    if (!isDragged("room", areaId) && floorLayer.children[index] !== parts.root) {
+      floorLayer.insertBefore(parts.root, floorLayer.children[index] ?? null);
+    }
+    if (!isDragged("room", areaId)) {
+      parts.root.removeAttribute("transform");
+    }
+    return parts;
+  }
 
-    // Drop what is gone first, so the rest is not re-inserted around it.
-    for (const [id, parts] of rooms) {
-      if (tileOf(id)) continue;
-      parts.root.remove();
-      rooms.delete(id);
+  /** The pin's group, built if new, at its place in the paint order. */
+  function seatPin(pin: MapPin, areaId: string, index: number): PinParts {
+    let parts = pins.get(pin.id);
+    if (!parts) {
+      parts = buildPin(pin);
+      pins.set(pin.id, parts);
     }
-    const pinIds = new Set(tiles.flatMap((tile) => tile.pins.map((pin) => pin.id)));
-    for (const [id, parts] of pins) {
-      if (pinIds.has(id)) continue;
-      parts.root.remove();
-      pins.delete(id);
+    if (!isDragged("pin", pin.id) && pinLayer.children[index] !== parts.root) {
+      pinLayer.insertBefore(parts.root, pinLayer.children[index] ?? null);
     }
+    parts.areaId = areaId;
+    return parts;
+  }
 
-    const focused = document.activeElement;
-    footprint = packRooms(
-      tiles.map(({ area, pins: inRoom }) => ({
-        id: area.id,
-        size: area.size ?? 2,
-        pins: inRoom.length,
-      })),
-    );
-    if (canvas.clientWidth > 0 && canvas.clientHeight > 0) {
-      stage = { width: canvas.clientWidth, height: canvas.clientHeight };
-    }
+  function drawIsoPlan(): void {
     scale = fitScale(footprint, stage.width, stage.height);
     const { width, height } = footprint;
     const backWall = clamp(46 * scale, 22, 46);
@@ -480,18 +581,7 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
     const pinOf = new Map<string, { pin: MapPin; areaId: string }>();
     tiles.forEach((tile, index) => {
       const room = footprint.rooms[index];
-      let parts = rooms.get(tile.area.id);
-      if (!parts) {
-        parts = buildRoom(tile.area.id);
-        rooms.set(tile.area.id, parts);
-      }
-      // Tab order follows the area order. A room being dragged stays on top.
-      if (!isDragged("room", tile.area.id) && floorLayer.children[index] !== parts.root) {
-        floorLayer.insertBefore(parts.root, floorLayer.children[index] ?? null);
-      }
-      if (!isDragged("room", tile.area.id)) {
-        parts.root.removeAttribute("transform");
-      }
+      const parts = seatRoom(tile.area.id, index);
       drawRoom(parts, tile, room, hidden);
 
       const spots = pinSpots(
@@ -543,15 +633,7 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
       const entry = pinOf.get(marker.id);
       const standing = standings.get(marker.id);
       if (!entry || !standing) return;
-      let parts = pins.get(marker.id);
-      if (!parts) {
-        parts = buildPin(entry.pin);
-        pins.set(marker.id, parts);
-      }
-      if (!isDragged("pin", marker.id) && pinLayer.children[index] !== parts.root) {
-        pinLayer.insertBefore(parts.root, pinLayer.children[index] ?? null);
-      }
-      parts.areaId = entry.areaId;
+      const parts = seatPin(entry.pin, entry.areaId, index);
       drawPin(parts, entry.pin, marker, standing);
       const pill = pillBox(marker, standing, PILL);
       box.left = Math.min(box.left, pill.left);
@@ -572,6 +654,107 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
         .map((value) => value.toFixed(1))
         .join(" "),
     );
+  }
+
+  function drawFlatPlan(): void {
+    scale = fitFlatScale(footprint, stage.width, stage.height, FLAT_PAD);
+    scaleX = fitFlatWidth(footprint, stage.width, FLAT_PAD, scale);
+    let order = 0;
+    tiles.forEach((tile, index) => {
+      const room = footprint.rooms[index];
+      drawFlatRoom(seatRoom(tile.area.id, index), tile, room);
+
+      // Pills keep clear of the walls and of the name along the top.
+      const [left, top] = at(room.x, room.y);
+      const [right, bottom] = at(room.x + room.w, room.y + room.h);
+      const texts = tile.pins.map(tagText);
+      const widths = texts.map(
+        (text) => TAG_CHROME + textWidth(text, TAG_PX, TAG_TRACKING),
+      );
+      const places = layoutPills(
+        {
+          left: left + FLAT_INSET,
+          top: top + FLAT_STRIP,
+          right: right - FLAT_INSET,
+          bottom: bottom - FLAT_INSET,
+        },
+        widths,
+        FLAT,
+      );
+      tile.pins.forEach((pin, place) => {
+        const spot = places[place];
+        // A label wider than its room is cut to the pill it was given.
+        const text =
+          spot.width < widths[place] - 0.01
+            ? cutText(texts[place], TAG_PX, TAG_TRACKING, spot.width - TAG_CHROME)
+            : texts[place];
+        drawPin(
+          seatPin(pin, tile.area.id, order++),
+          pin,
+          { id: pin.id, x: spot.x, y: spot.y, depth: 0, width: spot.width },
+          { rise: 0, flipped: false, collapsed: spot.collapsed },
+          text,
+          spot.scale,
+        );
+      });
+    });
+
+    // Inner walls first, so the heavier outer wall closes over their ends.
+    const [width, height] = at(footprint.width, footprint.height);
+    const inner = svg("path", "plan-wall plan-wall-low");
+    inner.setAttribute(
+      "d",
+      footprint.walls
+        .map((segment) => {
+          const [x1, y1] = at(segment[0], segment[1]);
+          const [x2, y2] = at(segment[2], segment[3]);
+          return `M${x1.toFixed(1)} ${y1.toFixed(1)}L${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        })
+        .join(""),
+    );
+    const outer = svg("rect", "plan-wall");
+    outer.setAttribute("width", width.toFixed(1));
+    outer.setAttribute("height", height.toFixed(1));
+    wallLayer.replaceChildren(inner, outer);
+
+    root.setAttribute(
+      "viewBox",
+      [-FLAT_PAD, -FLAT_PAD, width + 2 * FLAT_PAD, height + 2 * FLAT_PAD]
+        .map((value) => value.toFixed(1))
+        .join(" "),
+    );
+  }
+
+  function draw(): void {
+    host.classList.toggle("is-empty", tiles.length === 0);
+    if (!tileOf(selectedRoom)) selectedRoom = null;
+
+    // Drop what is gone first, so the rest is not re-inserted around it.
+    for (const [id, parts] of rooms) {
+      if (tileOf(id)) continue;
+      parts.root.remove();
+      rooms.delete(id);
+    }
+    const pinIds = new Set(tiles.flatMap((tile) => tile.pins.map((pin) => pin.id)));
+    for (const [id, parts] of pins) {
+      if (pinIds.has(id)) continue;
+      parts.root.remove();
+      pins.delete(id);
+    }
+
+    const focused = document.activeElement;
+    footprint = packRooms(
+      tiles.map(({ area, pins: inRoom }) => ({
+        id: area.id,
+        size: area.size ?? 2,
+        pins: inRoom.length,
+      })),
+    );
+    if (canvas.clientWidth > 0 && canvas.clientHeight > 0) {
+      stage = { width: canvas.clientWidth, height: canvas.clientHeight };
+    }
+    if (flat) drawFlatPlan();
+    else drawIsoPlan();
 
     // Moving a node in the tree drops its focus.
     if (
@@ -655,7 +838,7 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
 
   /** The room whose floor lies under a point of the drawing. */
   function roomUnder([x, y]: Point): string | null {
-    const [px, py] = unproject(x, y, scale);
+    const [px, py] = flat ? unprojectFlat(x, y, scaleX, scale) : unproject(x, y, scale);
     return roomAt(footprint, px, py)?.id ?? null;
   }
 
@@ -732,9 +915,12 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
       // The marker lands where its foot is, not where the label is held.
       const foot: Point = [here[0] + drag.grab[0], here[1] + drag.grab[1]];
       const parts = pins.get(drag.id);
+      // Carried at the size it is drawn at.
+      const size = parts?.size ?? 1;
       parts?.root.setAttribute(
         "transform",
-        `translate(${foot[0].toFixed(1)} ${foot[1].toFixed(1)})`,
+        `translate(${foot[0].toFixed(1)} ${foot[1].toFixed(1)})` +
+          (size === 1 ? "" : ` scale(${size.toFixed(3)})`),
       );
       // Held over a room with its foot off the plan, the pointer decides.
       over = roomUnder(foot) ?? roomUnder(here);
@@ -829,6 +1015,10 @@ export function createPlan(host: HTMLElement, handlers: MapHandlers): MapView {
       selectRoom(areaId);
       host.scrollIntoView({ block: "nearest" });
       focusName();
+    },
+
+    dismiss() {
+      if (selectedRoom) closeTools(false);
     },
   };
 }

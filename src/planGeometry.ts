@@ -373,3 +373,208 @@ export function fitScale(
   );
   return Math.min(Math.max(k, 0.3), 1.25);
 }
+
+// ------------------------------------------------------------- flat (2D) plan
+
+/**
+ * Plan point as the flat, top-down plan draws it. `kx` and `ky` are the zoom
+ * along each axis: the plan is schematic, so it may be drawn wider than it is.
+ */
+export function projectFlat(x: number, y: number, kx: number, ky = kx): Point {
+  return [x * kx, y * ky];
+}
+
+/** The plan point under a point of the flat drawing. */
+export function unprojectFlat(sx: number, sy: number, kx: number, ky = kx): Point {
+  return [sx / kx, sy / ky];
+}
+
+/**
+ * Zoom at which the building, seen from straight above, fills a stage of the
+ * given size with `pad` left free on every side.
+ */
+export function fitFlatScale(
+  footprint: Footprint,
+  stageWidth: number,
+  stageHeight: number,
+  pad: number,
+): number {
+  if (footprint.width === 0 || footprint.height === 0) return 1;
+  const k = Math.min(
+    (stageWidth - 2 * pad) / footprint.width,
+    (stageHeight - 2 * pad) / footprint.height,
+  );
+  return Math.min(Math.max(k, 0.3), 1.7);
+}
+
+/** How much wider than its true shape the flat plan may be drawn. */
+const FLAT_STRETCH = 2.2;
+
+/**
+ * Zoom along x for a flat plan drawn at zoom `ky` along y. A wide stage would
+ * leave most of the sheet empty beside the building, so the rooms are drawn
+ * wider, up to FLAT_STRETCH, to give the labels that width.
+ */
+export function fitFlatWidth(
+  footprint: Footprint,
+  stageWidth: number,
+  pad: number,
+  ky: number,
+): number {
+  if (footprint.width === 0) return ky;
+  return Math.min((stageWidth - 2 * pad) / footprint.width, ky * FLAT_STRETCH);
+}
+
+export interface FlatMetrics {
+  /** Height of a pill. A pill without its label is a circle this wide. */
+  height: number;
+  /** Least space kept between two pills. */
+  gap: number;
+  /** Narrowest pill that still shows a readable piece of its label. */
+  minLabel: number;
+}
+
+/** Where one pin lies on the flat plan. */
+export interface FlatPlace {
+  /** Centre of the number disc, in drawing units. */
+  x: number;
+  y: number;
+  /** Width of the pill before `scale`. A collapsed one is `height` wide. */
+  width: number;
+  /** True if there was no room for the label: only the disc is drawn. */
+  collapsed: boolean;
+  /** Below 1 only when even bare discs had to shrink to fit the room. */
+  scale: number;
+}
+
+/** Box of a pin's pill on the flat plan, in drawing units. */
+export function flatPillBox(place: FlatPlace, metrics: FlatMetrics): Box {
+  const half = (metrics.height / 2) * place.scale;
+  const left = place.x - half;
+  return {
+    left,
+    top: place.y - half,
+    right: left + place.width * place.scale,
+    bottom: place.y + half,
+  };
+}
+
+/** Rows of pills spread over the area, each row spread along its width. */
+function spreadRows(
+  area: Box,
+  rows: number[][],
+  metrics: FlatMetrics,
+  collapsed: boolean,
+): FlatPlace[] {
+  // One gap wider than the area, so the gap falls between rows only.
+  const slot = (area.bottom - area.top + metrics.gap) / rows.length;
+  const places: FlatPlace[] = [];
+  rows.forEach((row, rowIndex) => {
+    const used = row.reduce((sum, width) => sum + width, 0);
+    const free = area.right - area.left - used - metrics.gap * (row.length - 1);
+    const lead = free / (row.length + 1);
+    let left = area.left + lead;
+    for (const width of row) {
+      places.push({
+        x: left + metrics.height / 2,
+        y: area.top + slot * rowIndex + (slot - metrics.gap) / 2,
+        width,
+        collapsed,
+        scale: 1,
+      });
+      left += width + metrics.gap + lead;
+    }
+  });
+  return places;
+}
+
+/** Fills rows left to right, starting a new one when the next pill would not fit. */
+function wrapRows(widths: number[], room: number, gap: number): number[][] {
+  const rows: number[][] = [];
+  let used = 0;
+  for (const width of widths) {
+    const row = rows[rows.length - 1];
+    if (row && used + gap + width <= room) {
+      row.push(width);
+      used += gap + width;
+    } else {
+      rows.push([width]);
+      used = width;
+    }
+  }
+  return rows;
+}
+
+/**
+ * Lays a room's pins out as pills inside `area`: the part of the room, in
+ * drawing units, that is clear of the walls and of the room name. `widths`
+ * are the pills' natural widths, in pin order. No pill leaves the area and
+ * no two come closer than the gap.
+ *
+ * With room to spare each pill gets a line of its own and they step across
+ * the room, so the plan reads as places and not as a list. Tighter rooms wrap
+ * them into rows, then drop the labels, and at last shrink the bare discs.
+ */
+export function layoutPills(
+  area: Box,
+  widths: number[],
+  metrics: FlatMetrics,
+): FlatPlace[] {
+  const count = widths.length;
+  if (count === 0) return [];
+  const { height, gap } = metrics;
+  const w = Math.max(area.right - area.left, 1);
+  const h = Math.max(area.bottom - area.top, 1);
+  const box: Box = {
+    left: area.left,
+    top: area.top,
+    right: area.left + w,
+    bottom: area.top + h,
+  };
+  const fits = (rows: number): boolean => rows * (height + gap) - gap <= h;
+
+  if (w >= metrics.minLabel) {
+    // A label wider than the room is cut to the room by the caller.
+    const capped = widths.map((width) => Math.min(width, w));
+    if (count * (height + gap) <= h) {
+      const slot = h / count;
+      return capped.map((width, index) => {
+        const along = count === 1 ? 0.3 : 0.08 + (0.84 * index) / (count - 1);
+        return {
+          x: box.left + (w - width) * along + height / 2,
+          y: box.top + slot * (index + 0.5),
+          width,
+          collapsed: false,
+          scale: 1,
+        };
+      });
+    }
+    const rows = wrapRows(capped, w, gap);
+    if (fits(rows.length)) return spreadRows(box, rows, metrics, false);
+  }
+
+  const discs = widths.map(() => height);
+  const rows = wrapRows(discs, w, gap);
+  if (height <= w && fits(rows.length)) return spreadRows(box, rows, metrics, true);
+
+  // Not even the discs fit: the grid that leaves them largest.
+  let best = { cols: 1, scale: 0 };
+  for (let cols = 1; cols <= count; cols++) {
+    const lines = Math.ceil(count / cols);
+    const scale = Math.min(w / (cols * (height + gap)), h / (lines * (height + gap)), 1);
+    if (scale > best.scale) best = { cols, scale };
+  }
+  const lines = Math.ceil(count / best.cols);
+  return widths.map((_, index) => {
+    const line = Math.floor(index / best.cols);
+    const inLine = line === lines - 1 ? count - line * best.cols : best.cols;
+    const col = index - line * best.cols;
+    return {
+      x: box.left + ((col + 0.5) / inLine) * w,
+      y: box.top + ((line + 0.5) / lines) * h,
+      width: height,
+      collapsed: true,
+      scale: best.scale,
+    };
+  });
+}

@@ -114,7 +114,9 @@ const setupStatus = byId<HTMLParagraphElement>("setup-status");
 const tilesHost = byId<HTMLDivElement>("tiles");
 const planHost = byId<HTMLDivElement>("plan");
 const mapPanel = byId<HTMLElement>("map-panel");
+const flatHost = byId<HTMLDivElement>("plan2d");
 const viewPlanButton = byId<HTMLButtonElement>("view-plan");
+const viewFlatButton = byId<HTMLButtonElement>("view-flat");
 const viewListButton = byId<HTMLButtonElement>("view-list");
 const mapEmpty = byId<HTMLDivElement>("map-empty");
 const lostPlate = byId<HTMLParagraphElement>("lost");
@@ -1638,19 +1640,23 @@ const mapHandlers: MapHandlers = {
   onSwap: (areaId, otherId) => void swapAreas(areaId, otherId),
 };
 
-type MapViewName = "plan" | "list";
+/** "plan" is the tilted 3D plan, "flat" the same plan from straight above. */
+type MapViewName = "plan" | "flat" | "list";
 const MAP_VIEW_KEY = "plumb.mapView";
 const mapViews: Record<MapViewName, MapView> = {
   plan: createPlan(planHost, mapHandlers),
+  flat: createPlan(flatHost, mapHandlers, "flat"),
   list: createMap(tilesHost, mapHandlers),
 };
+const storedMapView = localStorage.getItem(MAP_VIEW_KEY);
 let mapView: MapViewName =
-  localStorage.getItem(MAP_VIEW_KEY) === "list" ? "list" : "plan";
+  storedMapView === "list" || storedMapView === "flat" ? storedMapView : "plan";
 
-/** The site map as the rest of the app sees it: both views, kept in step. */
+/** The site map as the rest of the app sees it: all views, kept in step. */
 const map: MapView = {
   update(tiles, selected) {
     mapViews.plan.update(tiles, selected);
+    mapViews.flat.update(tiles, selected);
     mapViews.list.update(tiles, selected);
   },
   // A name is edited in the view that is on screen.
@@ -1658,14 +1664,18 @@ const map: MapView = {
 };
 
 function showMapView(view: MapViewName): void {
+  // A room toolbar left open would be waiting, stale, on the way back.
+  if (view !== mapView) mapViews[mapView].dismiss?.();
   mapView = view;
   mapPanel.dataset.view = view;
   viewPlanButton.setAttribute("aria-pressed", String(view === "plan"));
+  viewFlatButton.setAttribute("aria-pressed", String(view === "flat"));
   viewListButton.setAttribute("aria-pressed", String(view === "list"));
 }
 
 for (const [button, view] of [
   [viewPlanButton, "plan"],
+  [viewFlatButton, "flat"],
   [viewListButton, "list"],
 ] as const) {
   button.addEventListener("click", () => {
