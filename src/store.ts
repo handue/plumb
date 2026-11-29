@@ -102,7 +102,7 @@ export interface CallRecord {
   id?: number;
   at: string;
   findingSeq: number;
-  step: "structure" | "polish" | "photo" | "warmup";
+  step: "structure" | "polish" | "photo" | "warmup" | "summary";
   /** Firebase AI Logic inference mode the call was made with. */
   mode: string;
   tier: Tier | null;
@@ -125,6 +125,20 @@ export interface Visit {
   /** Visit type as shown, which for a custom visit is what the user typed. */
   typeLabel: string;
   startedAt: string;
+}
+
+/** The model-written paragraph at the top of the report. */
+export interface VisitSummary {
+  text: string;
+  /** Tier that wrote it, as reported by the SDK. */
+  tier: Tier;
+  /** True if it was written while the app was offline. */
+  offline: boolean;
+  /** True if that offline state came from the "Simulate offline" control. */
+  simulated: boolean;
+  /** Signature of the findings it was written from. */
+  signature: string;
+  at: string;
 }
 
 interface PlumbDB extends DBSchema {
@@ -270,6 +284,26 @@ export async function saveVisit(visit: Visit): Promise<void> {
   await setMeta(VISIT_KEY, JSON.stringify(visit));
 }
 
+const SUMMARY_KEY = "summary";
+
+export async function loadSummary(): Promise<VisitSummary | null> {
+  const raw = await getMeta(SUMMARY_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as VisitSummary;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSummary(summary: VisitSummary): Promise<void> {
+  await setMeta(SUMMARY_KEY, JSON.stringify(summary));
+}
+
+export async function deleteSummary(): Promise<void> {
+  await (await db()).delete("meta", SUMMARY_KEY);
+}
+
 /** Removes the visit and everything captured in it. */
 export async function clearVisit(): Promise<void> {
   const database = await db();
@@ -283,6 +317,7 @@ export async function clearVisit(): Promise<void> {
     tx.objectStore("photos").clear(),
     tx.objectStore("calls").clear(),
     tx.objectStore("meta").delete(VISIT_KEY),
+    tx.objectStore("meta").delete(SUMMARY_KEY),
     tx.done,
   ]);
 }

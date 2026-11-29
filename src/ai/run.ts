@@ -8,7 +8,7 @@ import {
 } from "./models";
 
 /** Routes that must be answered on the device or not at all. */
-const DEVICE_ONLY: Route[] = ["captureOffline", "photo"];
+const DEVICE_ONLY: Route[] = ["captureOffline", "photo", "summaryOffline"];
 
 /** One measured model call. Every value here is observed, never estimated. */
 export interface RunRecord {
@@ -91,11 +91,14 @@ function withTimeout<T>(
 /**
  * With `onText`, the call is streamed and `onText` receives the answer so far
  * each time more of it arrives. The record is the same either way.
+ * Aborting `signal` stops a cloud request that was not answered yet; the SDK
+ * does not fall back to the device after an abort.
  */
 export async function run(
   route: Route,
   prompt: string | Array<string | Part>,
   onText?: (soFar: string) => void,
+  signal?: AbortSignal,
 ): Promise<RunRecord> {
   const online = navigator.onLine;
   const started = performance.now();
@@ -113,6 +116,8 @@ export async function run(
     // Aborting stops a cloud request that is still waiting to be sent. The
     // SDK does not pass the signal to the on-device model.
     const controller = new AbortController();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener("abort", () => controller.abort(), { once: true });
     const model = getModel(route);
     // Set once the call is over, so a stream that outlives a timeout (the SDK
     // cannot abort an on-device one) stops reporting text for a dead call.

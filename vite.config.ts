@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
 /**
@@ -26,6 +27,18 @@ function requireAppCheckKey(): Plugin {
   };
 }
 
+/**
+ * Files in public/ are copied as they are and never appear in the bundle, so
+ * the ones the installed app needs with no network are listed here.
+ */
+const PUBLIC_SHELL = [
+  "favicon.svg",
+  "manifest.webmanifest",
+  "icon-192.png",
+  "icon-512.png",
+  "icon-maskable-512.png",
+];
+
 function appShellServiceWorker(): Plugin {
   return {
     name: "plumb-app-shell-sw",
@@ -35,15 +48,19 @@ function appShellServiceWorker(): Plugin {
       const files = Object.keys(bundle)
         .filter((name) => !name.endsWith(".map"))
         .map((name) => `/${name}`);
-      const assets = [...new Set(["/", "/favicon.svg", ...files])].sort();
-      const version = createHash("sha256")
-        .update(
-          Object.values(bundle)
-            .map((chunk) =>
-              chunk.type === "chunk" ? chunk.code : String(chunk.source),
-            )
-            .join(""),
-        )
+      const assets = [
+        ...new Set(["/", ...PUBLIC_SHELL.map((name) => `/${name}`), ...files]),
+      ].sort();
+      const hash = createHash("sha256").update(
+        Object.values(bundle)
+          .map((chunk) =>
+            chunk.type === "chunk" ? chunk.code : String(chunk.source),
+          )
+          .join(""),
+      );
+      // A changed icon or manifest must produce a new cache as well.
+      for (const name of PUBLIC_SHELL) hash.update(readFileSync(`public/${name}`));
+      const version = hash
         .digest("hex")
         .slice(0, 12);
 

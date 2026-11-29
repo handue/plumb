@@ -156,6 +156,63 @@ export const POLISH_SCHEMA = {
 
 export const POLISH_INSTRUCTIONS = `You are a site inspection report editor. You receive the visit type, one finding as JSON and the inspector's original note. Write one or two clear sentences for the report. Assign a severity. High: immediate danger to people or to the structure, or active water damage. Moderate: a defect or hazard that needs repair soon but is not an immediate danger, such as a trip hazard or a worn part. Low: cosmetic issues and routine maintenance. Set water_flag for leaks, damp or mold, and safety_flag for electrical, fire, structural or fall hazards. Use the given Area as the location and do not name a different one. Do not invent details that are not in the note.`;
 
+/** One finding as the summary step sees it. */
+export interface SummaryFinding {
+  area: string;
+  item: string;
+  issue: string;
+  /** The size as the note gave it, for example "2 m". Null if it gave none. */
+  size: string | null;
+  water: boolean;
+  /** Set only where the cloud has already assigned one. */
+  severity: Severity | null;
+}
+
+export const SUMMARY_SCHEMA = {
+  type: "object",
+  properties: { summary: { type: "string" } },
+  required: ["summary"],
+  additionalProperties: false,
+};
+
+export const SUMMARY_INSTRUCTIONS = `You write the short summary at the top of a site inspection report. You receive the visit type, the site name and the list of findings. Write two or three plain sentences: how many findings there are, where the most serious ones are, and what needs attention first. Use only what is in the input. Do not invent facts, causes or recommendations, and do not use any number that is not in the input. If no finding has a severity yet, do not rank them by severity; say where the findings are instead. Output JSON only, with one field: summary.`;
+
+/** The per-call prompt: visit context first, then one line per finding. */
+export function summaryPrompt(context: {
+  visitType: string;
+  site: string;
+  findings: SummaryFinding[];
+}): string {
+  return [
+    `Visit type: ${context.visitType}`,
+    `Site: ${context.site || "not named"}`,
+    `Number of findings: ${context.findings.length}`,
+    ...context.findings.map((finding, index) =>
+      [
+        `${index + 1}. Area: ${finding.area}`,
+        `Item: ${finding.item}`,
+        `Issue: ${finding.issue}`,
+        ...(finding.size ? [`Size: ${finding.size}`] : []),
+        `Water related: ${finding.water ? "yes" : "no"}`,
+        `Severity: ${finding.severity ?? "not assigned yet"}`,
+      ].join(" | "),
+    ),
+  ].join("\n");
+}
+
+/** Parses and validates model output. Throws if it does not match. */
+export function parseSummary(text: string): string {
+  const data: unknown = JSON.parse(text);
+  if (
+    !isRecord(data) ||
+    typeof data.summary !== "string" ||
+    data.summary.trim() === ""
+  ) {
+    throw new Error("Model output does not match the summary schema.");
+  }
+  return data.summary.replace(/\s+/g, " ").trim();
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

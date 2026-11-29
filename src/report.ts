@@ -1,6 +1,6 @@
 import { SEVERITIES, type Severity } from "./ai/schema";
 import type { Preset } from "./presets";
-import type { Area, Finding, Photo, Visit } from "./store";
+import type { Area, Finding, Photo, Visit, VisitSummary } from "./store";
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -29,6 +29,12 @@ export interface ReportData {
   preset: Preset;
   findings: Finding[];
   areas: Area[];
+  summary: {
+    /** The model-written summary of the findings as they are now, if any. */
+    stored: VisitSummary | null;
+    /** What the summary step is doing or waiting for, if anything. */
+    status: string | null;
+  };
   photosOf(findingId: string): Photo[];
   photoUrl(photo: Photo): string;
 }
@@ -97,6 +103,32 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
       ),
     );
     return;
+  }
+
+  // The model-written summary, with the tier that wrote it.
+  const brief = data.summary.stored;
+  if (brief || data.summary.status) {
+    const box = el("div", "paper-brief");
+    if (brief) {
+      box.append(
+        el("p", "paper-brief-text", brief.text),
+        el(
+          "p",
+          "paper-brief-source",
+          brief.tier === "in_cloud"
+            ? "Summary written by Gemini in the cloud."
+            : brief.offline
+              ? `Draft summary, written on this device with no connection${brief.simulated ? " (simulated offline)" : ""}.`
+              : "Draft summary, written on this device because the cloud call failed.",
+        ),
+      );
+    }
+    if (data.summary.status) {
+      const status = el("p", "paper-brief-status", data.summary.status);
+      status.setAttribute("role", "status");
+      box.append(status);
+    }
+    paper.append(box);
   }
 
   // Summary: one sentence, then the count per area.
@@ -230,6 +262,15 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
       : waiting === 0
         ? "Report wording and severity were written by Gemini in the cloud. Both steps ran through Firebase AI Logic."
         : `Report wording and severity for ${polished.length} of ${plural(findings.length, "finding")} were written by Gemini in the cloud; the rest show the captured fields and are marked Not reviewed. Both steps ran through Firebase AI Logic.`,
+    ...(brief
+      ? [
+          brief.tier === "in_cloud"
+            ? "The summary at the top was written by Gemini in the cloud."
+            : brief.offline
+              ? `The summary at the top is a draft written by the on-device model with no connection${brief.simulated ? " (simulated offline)" : ""}; Gemini in the cloud rewrites it once there is a connection.`
+              : "The summary at the top is a draft written by the on-device model, because the cloud call failed.",
+        ]
+      : []),
     ...(photoCount > 0
       ? [
           readPhotos > 0

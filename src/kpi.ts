@@ -82,12 +82,25 @@ export function computeKpis(findings: Finding[], log: CallRecord[]): Kpi[] {
   const cloudPolish = calls.filter(
     (record) => record.tier === "in_cloud" && record.step === "polish",
   ).length;
-  const cloudOther = calls.filter(
-    (record) => record.tier === "in_cloud" && record.step !== "polish",
+  // The visit summary is its own step: neither a polish nor a capture call.
+  const cloudSummary = calls.filter(
+    (record) => record.tier === "in_cloud" && record.step === "summary",
   ).length;
+  const cloudOther = calls.filter(
+    (record) =>
+      record.tier === "in_cloud" &&
+      record.step !== "polish" &&
+      record.step !== "summary",
+  ).length;
+  const cloudExtra = [
+    ...(cloudOther > 0 ? [plural(cloudOther, "capture call")] : []),
+    ...(cloudSummary > 0 ? [plural(cloudSummary, "summary call")] : []),
+  ];
 
+  // A summary reads the whole visit, so it is not comparable with the calls
+  // on single notes and is left out of this figure.
   const deviceTimes = calls
-    .filter((record) => record.tier === "on_device")
+    .filter((record) => record.tier === "on_device" && record.step !== "summary")
     .map((record) => record.ms);
   const deviceMedian = median(deviceTimes);
 
@@ -115,9 +128,9 @@ export function computeKpis(findings: Finding[], log: CallRecord[]): Kpi[] {
       label: "Cloud polish calls",
       value: String(cloudPolish),
       detail:
-        cloudOther === 0
+        cloudExtra.length === 0
           ? "Answered by the cloud model"
-          : `Plus ${plural(cloudOther, "capture call")} answered in cloud`,
+          : `Plus ${cloudExtra.join(" and ")} answered in cloud`,
     },
     {
       key: "device-latency",

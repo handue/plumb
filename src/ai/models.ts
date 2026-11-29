@@ -13,6 +13,8 @@ import {
   PHOTO_SCHEMA,
   POLISH_INSTRUCTIONS,
   POLISH_SCHEMA,
+  SUMMARY_INSTRUCTIONS,
+  SUMMARY_SCHEMA,
 } from "./schema";
 
 /** Cloud model for the capture fallback: small and fast, same job as Nano. */
@@ -78,12 +80,32 @@ export const PHOTO_ON_DEVICE: OnDeviceParams = {
   promptOptions: { responseConstraint: PHOTO_SCHEMA },
 };
 
+/**
+ * The visit summary on the device: plain text in, one short JSON object out.
+ * Same system prompt and schema as the cloud side of the "summary" route.
+ */
+export const SUMMARY_ON_DEVICE: OnDeviceParams = {
+  createOptions: {
+    expectedInputs: [{ type: "text", languages: ["en"] }],
+    expectedOutputs: [{ type: "text", languages: ["en"] }],
+    initialPrompts: [
+      {
+        role: "system",
+        content: [{ type: "text", value: SUMMARY_INSTRUCTIONS }],
+      },
+    ],
+  },
+  promptOptions: { responseConstraint: SUMMARY_SCHEMA },
+};
+
 export type Route =
   | "capture"
   | "captureCloud"
   | "captureOffline"
   | "polish"
-  | "photo";
+  | "photo"
+  | "summary"
+  | "summaryOffline";
 
 /** Firebase AI Logic inference mode behind each route, as shown in the log. */
 export const ROUTE_MODES: Record<Route, string> = {
@@ -92,6 +114,8 @@ export const ROUTE_MODES: Record<Route, string> = {
   captureOffline: "ONLY_ON_DEVICE",
   polish: "ONLY_IN_CLOUD",
   photo: "ONLY_ON_DEVICE",
+  summary: "PREFER_IN_CLOUD",
+  summaryOffline: "ONLY_ON_DEVICE",
 };
 
 /** The slice of Chrome's Prompt API used to check model state. */
@@ -146,6 +170,13 @@ const cache = new Map<Route, GenerativeModel>();
  *   note must stay on the device. Never reaches the cloud.
  * - polish: ONLY_IN_CLOUD. Severity is a judgment call that stays with the
  *   cloud model, so it waits for a connection instead of falling back.
+ * - summary: PREFER_IN_CLOUD. The cloud writes the visit summary; if the
+ *   request fails (no network, or any HTTP error answer such as 429 or
+ *   403), the SDK asks the on-device model instead and does not report why.
+ *   The SDK sends the request before it falls back, so this route is only
+ *   used while the app is online.
+ * - summaryOffline: ONLY_ON_DEVICE. The same job while the app is offline,
+ *   for real or by the demo control. Never reaches the cloud.
  */
 export function getModel(route: Route): GenerativeModel {
   const cached = cache.get(route);
@@ -191,6 +222,33 @@ export function getModel(route: Route): GenerativeModel {
       model = getGenerativeModel(ai, {
         mode: InferenceMode.ONLY_ON_DEVICE,
         onDeviceParams: PHOTO_ON_DEVICE,
+      });
+      break;
+    case "summary":
+      model = getGenerativeModel(ai, {
+        mode: InferenceMode.PREFER_IN_CLOUD,
+        onDeviceParams: SUMMARY_ON_DEVICE,
+        inCloudParams: {
+          // The same model as polish, including a remotely set one.
+          model: remotePolishModel() ?? POLISH_CLOUD_MODEL,
+          systemInstruction: SUMMARY_INSTRUCTIONS,
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseJsonSchema: SUMMARY_SCHEMA,
+          },
+        },
+      });
+      break;
+    case "summaryOffline":
+      // As for captureOffline: with no Prompt API the SDK would use the cloud.
+      if (!promptApi()) {
+        throw new Error(
+          "This browser has no on-device model, so a device-only call cannot run.",
+        );
+      }
+      model = getGenerativeModel(ai, {
+        mode: InferenceMode.ONLY_ON_DEVICE,
+        onDeviceParams: SUMMARY_ON_DEVICE,
       });
       break;
     case "polish":

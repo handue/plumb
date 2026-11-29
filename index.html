@@ -4,12 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0b1424" />
     <meta
       name="description"
       content="Plumb captures site visit findings with no connection, using an on-device model, and turns them into a report once you are back online."
     />
     <title>Plumb: offline-first site visit capture</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
     <script>
       // Applied before the first paint, so a saved light theme does not flash dark.
       try {
@@ -49,6 +52,8 @@
         </svg>
         <span id="net-text"></span>
       </p>
+
+      <button id="install" type="button" class="quiet theme-switch" hidden>Install app</button>
 
       <button id="theme" type="button" class="quiet theme-switch"></button>
 

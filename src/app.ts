@@ -22,8 +22,10 @@ import {
   parseExtraction,
   parsePhotoSuggestion,
   parsePolish,
+  parseSummary,
   PHOTO_PROMPT,
   SEVERITIES,
+  summaryPrompt,
   type Extraction,
   type Severity,
 } from "./ai/schema";
@@ -53,15 +55,18 @@ import {
   deleteFinding,
   deletePhoto,
   deletePhotosOf,
+  deleteSummary,
   loadAreas,
   loadCalls,
   loadFindings,
   loadPhotos,
+  loadSummary,
   loadVisit,
   onStoreBlocked,
   saveArea,
   saveFinding,
   savePhoto,
+  saveSummary,
   saveVisit,
   type Area,
   type AreaOrigin,
@@ -71,6 +76,7 @@ import {
   type Photo,
   type Tier,
   type Visit,
+  type VisitSummary,
 } from "./store";
 
 function byId<T extends Element>(id: string): T {
@@ -102,6 +108,7 @@ const queueText = byId<HTMLParagraphElement>("queue");
 const netText = byId<HTMLSpanElement>("net-text");
 const simulateSwitch = byId<HTMLInputElement>("simulate");
 const themeButton = byId<HTMLButtonElement>("theme");
+const installButton = byId<HTMLButtonElement>("install");
 const notice = byId<HTMLDivElement>("notice");
 const noticeText = byId<HTMLParagraphElement>("notice-text");
 const noticeAction = byId<HTMLButtonElement>("notice-action");
@@ -315,6 +322,9 @@ function isOutOfQuota(error: string | null): boolean {
 const busyRetries = new Map<string, number>();
 const BUSY_RETRY_LIMIT = 3;
 const BUSY_RETRY_MS = 8000;
+/** Findings with a retry scheduled soon. The summary waits for these too. */
+const retrySoon = new Set<string>();
+const RETRY_SOON_MS = 60_000;
 
 /** Tries a finding's failed cloud step again after a pause, a few times. */
 function retryWhenBusy(id: string, error: string | null): void {
@@ -323,16 +333,23 @@ function retryWhenBusy(id: string, error: string | null): void {
   if (tries >= BUSY_RETRY_LIMIT) return;
   busyRetries.set(id, tries + 1);
   const startedIn = generation;
+  const delay = Math.max(
+    BUSY_RETRY_MS * (tries + 1),
+    (retryHintMs(error ?? "") ?? 0) + 1000,
+  );
+  if (delay <= RETRY_SOON_MS) retrySoon.add(id);
   setTimeout(() => {
-    if (startedIn !== generation || !isOnline()) return;
-    const finding = findingById(id);
-    if (!finding) return;
-    if (finding.status === "queued" && finding.captureError) {
+    retrySoon.delete(id);
+    const finding =
+      startedIn === generation && isOnline() ? findingById(id) : undefined;
+    if (finding?.status === "queued" && finding.captureError) {
       enqueue(structureQueue, "structure", id, structure);
-    } else if (finding.status === "draft" && finding.polishError) {
+    } else if (finding?.status === "draft" && finding.polishError) {
       enqueue(polishQueue, "polish", id, polish);
     }
-  }, Math.max(BUSY_RETRY_MS * (tries + 1), (retryHintMs(error ?? "") ?? 0) + 1000));
+    // The summary waited for this retry, so look at it again.
+    if (document.body.dataset.view === "report") drawReport();
+  }, delay);
 }
 
 /** Turns an SDK error into something an inspector can act on. */
@@ -578,6 +595,8 @@ function enqueue(
       pendingSteps.delete(key);
       // The queue line reads pendingSteps, so draw it once the step is over.
       renderFeed();
+      // The summary waits for the steps in progress, so look at it again.
+      if (document.body.dataset.view === "report") drawReport();
     }
   });
 }
@@ -866,6 +885,218 @@ function sync(retry: boolean): void {
       enqueue(polishQueue, "polish", finding.id, polish);
     }
   }
+}
+
+// ------------------------------------------------------------- visit summary
+
+const SUMMARY_WRITING = "Writing the summary.";
+const SUMMARY_WAITS = "Summary waits for a connection.";
+
+/** The stored summary of this visit, which may be for older findings. */
+let summary: VisitSummary | null = null;
+/** The stored summary, if it was written from the findings as they are now. */
+let summaryShown: VisitSummary | null = null;
+/** The line the report shows about the summary step, if any. */
+let summaryStatus: string | null = null;
+/** True from the decision to write a summary until that call is over. */
+let summaryRunning = false;
+/** Tier a summary call is in flight on, for the routing rail. */
+let summaryOn: Tier | null = null;
+/**
+ * Findings and connection state of the last attempt. The same attempt is not
+ * made twice, so a call that fails, or that the device answers while online,
+ * is not repeated on every redraw.
+ */
+let summaryAttempt: string | null = null;
+let summaryProblem: string | null = null;
+/** The cloud summary call in flight, stopped when the app goes offline. */
+let summaryAbort: AbortController | null = null;
+/** False until the first sync after load has queued its steps. */
+let started = false;
+/** Resolves once Remote Config has named the cloud model, or failed to. */
+let remoteReady: Promise<void> = Promise.resolve();
+
+/** A cheap signature of the summary's input (FNV-1a), not a secure hash. */
+function signatureOf(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`;
+}
+
+/** The summary prompt for the findings as they are now, or null if none is structured. */
+function summaryInput(): { prompt: string; signature: string } | null {
+  if (!visit) return null;
+  const structured = findings.filter((finding) => finding.extraction);
+  if (structured.length === 0) return null;
+  const prompt = summaryPrompt({
+    visitType: visit.typeLabel,
+    site: visit.site,
+    findings: structured.map((finding) => {
+      const extraction = finding.extraction!;
+      const { size_cm, size_value, size_unit } = extraction;
+      return {
+        area: areaById(finding.areaId)?.name ?? extraction.area,
+        item: extraction.item,
+        issue: extraction.issue,
+        size:
+          size_cm === null
+            ? null
+            : size_value != null && size_unit != null
+              ? `${size_value} ${size_unit}`
+              : `${size_cm} cm`,
+        water: finding.polish?.water_flag ?? extraction.water_related,
+        severity: finding.polish?.severity ?? null,
+      };
+    }),
+  });
+  return { prompt, signature: signatureOf(prompt) };
+}
+
+/**
+ * Called whenever the report is drawn. Starts a summary call if the findings
+ * changed since the stored summary, or if that summary is a device draft and
+ * the cloud can be asked now. One call at a time: a change during a call is
+ * picked up when the call ends, because this runs again then.
+ */
+function maybeSummarize(): void {
+  summaryShown = null;
+  summaryStatus = null;
+  if (!visit || !configured) return;
+  const input = summaryInput();
+  if (!input) return;
+  const online = isOnline();
+  const current = summary?.signature === input.signature ? summary : null;
+  summaryShown = current;
+  // Not before the first sync has queued its steps: they change the input.
+  if (!started) return;
+  if (current && !(current.tier === "on_device" && online)) return;
+  if (summaryRunning) {
+    summaryStatus = SUMMARY_WRITING;
+    return;
+  }
+  // No connection and no model on the device: no call is made.
+  if (!online && availability !== "available") {
+    summaryStatus = SUMMARY_WAITS;
+    return;
+  }
+  // Each polish changes the input, so wait for the steps in progress, and
+  // for a busy cloud step that is about to be tried again.
+  if (pendingSteps.size > 0 || (online && retrySoon.size > 0)) {
+    if (!current) {
+      summaryStatus = "The summary is written once the notes in progress are done.";
+    }
+    return;
+  }
+  const attempt = [
+    input.signature,
+    online ? "online" : simulated && navigator.onLine ? "simulated" : "offline",
+    availability,
+  ].join("|");
+  if (attempt === summaryAttempt) {
+    if (!current) summaryStatus = summaryProblem;
+    return;
+  }
+  summaryAttempt = attempt;
+  summaryProblem = null;
+  summaryRunning = true;
+  summaryStatus = SUMMARY_WRITING;
+
+  const startedIn = generation;
+  const task = async (): Promise<void> => {
+    try {
+      // A device summary waited its turn. If the report was left meanwhile,
+      // it must not hold up the notes behind it; opening the report asks again.
+      if (!online && document.body.dataset.view !== "report") {
+        summaryAttempt = null;
+        return;
+      }
+      await summarize(input, startedIn);
+    } catch (cause) {
+      console.error(cause);
+    } finally {
+      summaryRunning = false;
+      summaryOn = null;
+      renderDock();
+      // Looks at the findings again, so a change during the call is not lost.
+      // Only with the report open: a summary never starts from another view.
+      if (document.body.dataset.view === "report") drawReport();
+    }
+  };
+  // On the device it takes its turn behind the notes, like any device call.
+  if (online) void task();
+  else structureQueue(task);
+}
+
+/** One summary call. Stores the answer with the tier that wrote it. */
+async function summarize(
+  input: { prompt: string; signature: string },
+  startedIn: number,
+): Promise<void> {
+  const simulatedOffline = simulated;
+  const offline = !isOnline();
+  // Offline, for real or by the demo control, the findings must not leave the
+  // device. PREFER_IN_CLOUD sends the request first and falls back only after
+  // it fails, so it is used online only; offline is a device-only call.
+  const route: Route = offline ? "summaryOffline" : "summary";
+  // The cloud side uses the polish model, which Remote Config may name.
+  if (!offline) await remoteReady;
+  const blocked = await blocker(route);
+  if (startedIn !== generation) return;
+  if (!isOnline() !== offline || simulated !== simulatedOffline) {
+    // The state changed during the wait: choose the route again.
+    summaryAttempt = null;
+    return;
+  }
+  if (blocked) {
+    summaryProblem = offline ? SUMMARY_WAITS : blocked;
+    return;
+  }
+
+  summaryOn = offline ? "on_device" : "in_cloud";
+  renderDock();
+  // Going offline stops a cloud request that has not been answered, so the
+  // findings are not sent after the state changed (see applyNetwork).
+  summaryAbort = offline ? null : new AbortController();
+  const record = await run(route, input.prompt, undefined, summaryAbort?.signal);
+  summaryAbort = null;
+  summaryOn = null;
+  if (startedIn !== generation) return;
+  await logCall(0, "summary", route, input.prompt, record, simulatedOffline);
+  if (startedIn !== generation) return;
+
+  if (record.text === null || record.source === null) {
+    summaryProblem = `The summary could not be written. ${explain(record.error, "The model call failed.", !offline)}`;
+    return;
+  }
+  if (record.source === "in_cloud" && !isOnline()) {
+    // As for polish: the call is in the log, but a cloud answer is not
+    // applied while the app says it is offline.
+    summaryAttempt = null;
+    return;
+  }
+  let text: string;
+  try {
+    text = parseSummary(record.text);
+  } catch {
+    summaryProblem = "The model answered, but not with a summary.";
+    return;
+  }
+  const next: VisitSummary = {
+    text,
+    tier: record.source,
+    offline,
+    // Offline only because of the demo control, not for real.
+    simulated: offline && simulatedOffline && record.online,
+    signature: input.signature,
+    at: record.at,
+  };
+  summary = next;
+  await saveSummary(next);
+  // The visit was cleared during the write: take the row back out.
+  if (startedIn !== generation) await deleteSummary();
 }
 
 // ------------------------------------------------------------------- warm-up
@@ -1337,6 +1568,11 @@ const THEME_KEY = "plumb.theme";
 const schemeMeta = document.querySelector<HTMLMetaElement>(
   'meta[name="color-scheme"]',
 );
+const themeColorMeta = document.querySelector<HTMLMetaElement>(
+  'meta[name="theme-color"]',
+);
+/** The top bar's ground (--sheet) in each theme, for the installed window. */
+const THEME_COLORS = { dark: "#0b1424", light: "#f5f7fb" } as const;
 
 /**
  * Dark is the default: it suits the dim places inspections happen in. Light
@@ -1346,6 +1582,7 @@ function applyTheme(light: boolean): void {
   if (light) document.documentElement.dataset.theme = "light";
   else delete document.documentElement.dataset.theme;
   if (schemeMeta) schemeMeta.content = light ? "light" : "dark";
+  if (themeColorMeta) themeColorMeta.content = THEME_COLORS[light ? "light" : "dark"];
   // The button names the theme it switches to.
   themeButton.textContent = light ? "Dark theme" : "Light theme";
 }
@@ -1359,6 +1596,33 @@ themeButton.addEventListener("click", () => {
   } catch {
     // Storage can be blocked. The theme still applies for this visit.
   }
+});
+
+// ------------------------------------------------------------------- install
+
+/** Chrome's install prompt event, which is not in the DOM typings. */
+interface InstallPromptEvent extends Event {
+  prompt(): Promise<unknown>;
+}
+
+let installPrompt: InstallPromptEvent | null = null;
+
+// The button exists only while Chrome says the app can be installed.
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event as InstallPromptEvent;
+  installButton.hidden = false;
+});
+installButton.addEventListener("click", () => {
+  const prompt = installPrompt;
+  // The event can be used once, whatever the answer.
+  installPrompt = null;
+  installButton.hidden = true;
+  void prompt?.prompt().catch(() => undefined);
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  installButton.hidden = true;
 });
 
 // ------------------------------------------------------------------- network
@@ -1413,8 +1677,11 @@ function applyNetwork(initial: boolean): void {
           : "smooth",
       });
     }
+    // A summary that could not be written in the cloud is tried again.
+    summaryAttempt = null;
     sync(true);
   } else if (before === "online" && !online) {
+    summaryAbort?.abort();
     // One pass across the whole screen as the color drains.
     sweep.classList.remove("is-running");
     void sweep.offsetWidth;
@@ -1473,6 +1740,8 @@ async function refreshAvailability(): Promise<void> {
   warmUp();
   // Notes that were waiting for the model can move now, after the warm-up.
   if (changed && availability === "available") sync(true);
+  // The summary's route depends on the model state as well.
+  if (changed && document.body.dataset.view === "report") drawReport();
   // A download started elsewhere (another tab, or before a reload) reports no
   // progress here, so ask again until Chrome says it is over.
   clearTimeout(recheckTimer);
@@ -2088,6 +2357,7 @@ const STEP_LABELS: Record<CallRecord["step"], string> = {
   structure: "Structure",
   polish: "Polish",
   photo: "Photo assist",
+  summary: "Summary",
 };
 
 function renderDock(): void {
@@ -2132,17 +2402,21 @@ function renderDock(): void {
 
   const structuring = [...structuringOn.values()];
   rail.update(calls, {
-    on_device: warming || structuring.includes("on_device"),
+    on_device:
+      warming || structuring.includes("on_device") || summaryOn === "on_device",
     in_cloud:
       structuring.includes("in_cloud") ||
+      summaryOn === "in_cloud" ||
       findings.some((finding) => finding.status === "polishing"),
   });
 }
 
 function drawReport(): void {
   if (!visit) return;
+  maybeSummarize();
   renderReport(paper, {
     visit,
+    summary: { stored: summaryShown, status: summaryStatus },
     preset: preset(),
     findings,
     areas,
@@ -2260,11 +2534,15 @@ clearDialog.addEventListener("close", () => {
   void (async () => {
     // Reset memory first, so a call that returns during the delete is dropped.
     generation += 1;
+    retrySoon.clear();
     deviceFailed = false;
     visit = null;
     findings = [];
     areas = [];
     calls = [];
+    summary = null;
+    summaryAttempt = null;
+    summaryProblem = null;
     streaming.clear();
     structuringOn.clear();
     selectedId = null;
@@ -2361,7 +2639,11 @@ window.addEventListener("beforeprint", () => {
 window.addEventListener("afterprint", () => {
   document.title = appTitle;
 });
-window.addEventListener("hashchange", renderView);
+window.addEventListener("hashchange", () => {
+  // Opening the report is a reason to try a failed summary once more.
+  summaryAttempt = null;
+  renderView();
+});
 
 onStoreBlocked(() => {
   storeBlocked = true;
@@ -2376,14 +2658,22 @@ async function start(): Promise<void> {
   applyNetwork(true);
 
   try {
-    const [storedVisit, storedAreas, storedFindings, storedPhotos, storedCalls] =
-      await Promise.all([
-        loadVisit(),
-        loadAreas(),
-        loadFindings(),
-        loadPhotos(),
-        loadCalls(),
-      ]);
+    const [
+      storedVisit,
+      storedAreas,
+      storedFindings,
+      storedPhotos,
+      storedCalls,
+      storedSummary,
+    ] = await Promise.all([
+      loadVisit(),
+      loadAreas(),
+      loadFindings(),
+      loadPhotos(),
+      loadCalls(),
+      loadSummary(),
+    ]);
+    summary = storedVisit ? storedSummary : null;
     visit = storedVisit;
     areas = storedAreas;
     findings = storedFindings;
@@ -2409,16 +2699,22 @@ async function start(): Promise<void> {
     cardShownAt.set(finding.id, -CARD_IN_MS);
   }
 
-  renderExamples();
-  render();
   // The first polish waits for this, so a remotely set model is used from
   // the first call. It does not hold up capture, which runs on the device.
-  const remoteModel = configured
+  // A cloud summary waits for it too, so it is set before the first render.
+  remoteReady = configured
     ? loadRemoteModel(POLISH_CLOUD_MODEL)
     : Promise.resolve();
-  polishQueue(() => remoteModel);
-  await refreshAvailability();
-  sync(true);
+  polishQueue(() => remoteReady);
+  renderExamples();
+  render();
+  try {
+    await refreshAvailability();
+  } finally {
+    sync(true);
+    started = true;
+  }
+  if (document.body.dataset.view === "report") drawReport();
 }
 
 void start();
@@ -2431,7 +2727,9 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
   let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!hadController || reloaded) return;
-    if (noteInput.value.trim() !== "" || pendingSteps.size > 0) return;
+    if (noteInput.value.trim() !== "" || pendingSteps.size > 0 || summaryRunning) {
+      return;
+    }
     reloaded = true;
     location.reload();
   });
@@ -2448,7 +2746,11 @@ if (import.meta.env.PROD && !navigator.onLine) {
     "online",
     () => {
       const reloadWhenIdle = (): void => {
-        if (noteInput.value.trim() === "" && pendingSteps.size === 0) {
+        if (
+          noteInput.value.trim() === "" &&
+          pendingSteps.size === 0 &&
+          !summaryRunning
+        ) {
           location.reload();
         } else {
           setTimeout(reloadWhenIdle, 1500);

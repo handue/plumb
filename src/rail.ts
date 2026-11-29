@@ -5,6 +5,7 @@ const STEP_NAMES: Record<CallRecord["step"], string> = {
   structure: "Structure",
   polish: "Polish",
   photo: "Photo assist",
+  summary: "Summary",
 };
 
 /** Calls kept on each lane. Older ones are in the routing log. */
@@ -31,7 +32,10 @@ function latency(ms: number): string {
  */
 function laneOf(record: CallRecord): Tier | null {
   if (record.tier) return record.tier;
-  if (record.mode === "ONLY_IN_CLOUD") return "in_cloud";
+  // "Prefer in cloud" sends the request to the cloud first.
+  if (record.mode === "ONLY_IN_CLOUD" || record.mode === "PREFER_IN_CLOUD") {
+    return "in_cloud";
+  }
   if (record.mode === "ONLY_ON_DEVICE") return "on_device";
   // "Prefer on device" goes to the device only when its model is ready.
   if (record.deviceState === undefined) return null;

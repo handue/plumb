@@ -2546,6 +2546,22 @@ th {
   margin-top: 2rem;
 }
 
+.paper-brief {
+  max-width: 72ch;
+  margin-top: 1.25rem;
+}
+
+.paper-brief-text {
+  font-size: 1.0625rem;
+}
+
+.paper-brief-source,
+.paper-brief-status {
+  margin-top: 0.25rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
 .paper-summary {
   margin-top: 1.25rem;
   padding: 0.875rem 1rem;
@@ -2794,6 +2810,12 @@ th {
     display: grid;
   }
 
+  /* A step in progress is not part of the printed report. */
+  .paper-brief-status {
+    display: none;
+  }
+
+  .paper-brief,
   .paper-foot,
   .paper-sign,
   .paper-summary,
