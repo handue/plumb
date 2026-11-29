@@ -40,16 +40,18 @@ offline they are saved and structured on reconnect.
    structured into fields (area, item, issue, size and unit, water flag) by
    the on-device model.
 3. **Areas appear from your notes.** There is no fixed floor plan. The area
-   each note names becomes a tile on the site map, marked "Created from
-   note", and the finding is pinned inside it. If the model reads an area
-   wrong, fix it: add an area, rename one (renaming to an existing name
-   merges the two), drag a pin to another tile, or pick the area on the
-   finding's card.
+   each note names becomes a room on the site plan, and the finding is
+   pinned inside it. The plan is a schematic drawn from the notes, not to
+   scale. If the model reads an area wrong, fix it: add an area, rename one
+   (renaming to an existing name merges the two), drag a pin to another
+   room, or pick the area on the finding's card. Rooms can also be resized
+   in three steps and swapped by dragging one onto another. The **List**
+   button shows the same areas as plain tiles.
 4. **Attach photos.** Pick image files or use the camera. Photos are
    downscaled in the browser to at most 1280 px, stored as JPEG in IndexedDB
    and need no connection.
 5. **Reconnect.** Cloud Gemini writes the report sentence, assigns a severity
-   (Low, Moderate, High) and flags water and safety issues. Each tile takes
+   (Low, Moderate, High) and flags water and safety issues. Each room takes
    the color of its worst finding.
 6. **Report.** One page with a summary, the count per area, every finding
    sorted by severity and its photos, printable or saved as PDF from the
@@ -235,7 +237,9 @@ bench.html        Routing bench, a developer page for testing each route
 vite.config.ts    Build config and the app shell service worker
 src/
   app.ts          State, capture and sync pipeline, rendering
-  map.ts          Site map: area tiles, pins and heat colors
+  map.ts          Site map, List view: area tiles, pins and heat colors
+  plan.ts         Site map, Plan view: the isometric drawing and its edits
+  planGeometry.ts Projection, room packing and pin placement for the plan
   presets.json    Visit types
   photos.ts       Photo downscaling
   rail.ts         Routing rail: calls on the device and cloud lanes
@@ -261,9 +265,9 @@ firebase.json     Hosting config
 - The on-device model is not downloaded automatically. Click
   **Download model** once while online; Chrome then downloads it, which needs
   an unmetered connection and enough free disk space.
-- The site map is schematic. Tiles are areas in the order they were created,
-  not a floor plan, and a pin marks which area a finding belongs to, not
-  where in the area it is.
+- The site map is schematic. Rooms are the areas from your notes, laid out
+  by the app: their sizes and positions are not a floor plan, and a pin
+  marks which area a finding belongs to, not where in the area it is.
 - Area names come from a small on-device model reading a short note. It can
   name the same place two ways or pick the wrong one, which is why areas can
   be renamed, merged and reassigned by hand.
