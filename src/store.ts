@@ -23,15 +23,37 @@ export type FindingStatus =
 /** How an area came to exist. */
 export type AreaOrigin = "note" | "manual" | "preset";
 
+/** How much floor an area takes on the site plan. 2 is the default. */
+export type AreaSize = 1 | 2 | 3;
+
 /**
- * A place on the site, shown as a tile. Areas are schematic: they have a name
- * and an order, not a position or a size on a real floor plan.
+ * A place on the site, shown as a room on the plan and as a tile in the list.
+ * Areas are schematic: they have a name, an order and a rough size, not a
+ * position on a real floor plan.
  */
 export interface Area {
   id: string;
   name: string;
   origin: AreaOrigin;
   createdAt: string;
+  /** Size step on the plan. Missing means the middle one. */
+  size?: AreaSize;
+  /** Place in the layout, set once the inspector has rearranged the areas. */
+  order?: number;
+}
+
+/**
+ * Layout order: areas the inspector has placed come first, in their places;
+ * the rest follow in the order they were created.
+ */
+export function compareAreas(a: Area, b: Area): number {
+  if (a.order !== undefined && b.order !== undefined && a.order !== b.order) {
+    return a.order - b.order;
+  }
+  if ((a.order === undefined) !== (b.order === undefined)) {
+    return a.order === undefined ? 1 : -1;
+  }
+  return a.createdAt.localeCompare(b.createdAt);
 }
 
 export interface Finding {
@@ -180,7 +202,7 @@ export async function deleteFinding(id: string): Promise<void> {
 
 export async function loadAreas(): Promise<Area[]> {
   const all = await (await db()).getAll("areas");
-  return all.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return all.sort(compareAreas);
 }
 
 export async function saveArea(area: Area): Promise<void> {

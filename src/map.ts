@@ -1,5 +1,5 @@
 import type { Severity } from "./ai/schema";
-import type { Area, AreaOrigin } from "./store";
+import type { Area, AreaOrigin, AreaSize } from "./store";
 
 export interface MapPin {
   id: string;
@@ -22,6 +22,12 @@ export interface MapHandlers {
   onSelectPin(findingId: string): void;
   /** A pin was dropped on another area. */
   onMove(findingId: string, areaId: string): void;
+  /** An area was given another size step on the plan. */
+  onResize(areaId: string, size: AreaSize): void;
+  /** An area moves one place earlier (-1) or later (1) in the layout. */
+  onShift(areaId: string, by: -1 | 1): void;
+  /** Two areas trade places in the layout. */
+  onSwap(areaId: string, otherId: string): void;
 }
 
 export interface MapView {

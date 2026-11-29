@@ -112,14 +112,19 @@
       </form>
 
       <div id="capture-view" class="workspace" hidden>
-        <section class="panel map-panel" aria-labelledby="map-title">
+        <section id="map-panel" class="panel map-panel" data-view="plan" aria-labelledby="map-title">
           <div class="panel-head">
             <h2 id="map-title">Site map</h2>
             <p class="hint">Areas come from your notes. The layout is schematic, not a floor plan.</p>
+            <div class="view-switch" role="group" aria-label="Site map view">
+              <button id="view-plan" type="button" aria-pressed="true">Plan</button>
+              <button id="view-list" type="button" aria-pressed="false">List</button>
+            </div>
             <button id="add-area" type="button">Add area</button>
           </div>
 
           <div class="map-stage">
+            <div id="plan" class="plan"></div>
             <div id="tiles" class="tiles"></div>
             <div id="map-empty" class="map-empty">
               <p>

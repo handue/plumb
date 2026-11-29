@@ -28,7 +28,14 @@ import {
   type Severity,
 } from "./ai/schema";
 import { computeKpis } from "./kpi";
-import { createMap, type MapPin, type MapTile } from "./map";
+import {
+  createMap,
+  type MapHandlers,
+  type MapPin,
+  type MapTile,
+  type MapView,
+} from "./map";
+import { createPlan } from "./plan";
 import { createRail } from "./rail";
 import {
   isQuotaError,
@@ -58,6 +65,7 @@ import {
   saveVisit,
   type Area,
   type AreaOrigin,
+  type AreaSize,
   type CallRecord,
   type Finding,
   type Photo,
@@ -104,6 +112,10 @@ const setupCustom = byId<HTMLDivElement>("setup-custom");
 const setupCustomLabel = byId<HTMLInputElement>("setup-custom-label");
 const setupStatus = byId<HTMLParagraphElement>("setup-status");
 const tilesHost = byId<HTMLDivElement>("tiles");
+const planHost = byId<HTMLDivElement>("plan");
+const mapPanel = byId<HTMLElement>("map-panel");
+const viewPlanButton = byId<HTMLButtonElement>("view-plan");
+const viewListButton = byId<HTMLButtonElement>("view-list");
 const mapEmpty = byId<HTMLDivElement>("map-empty");
 const lostPlate = byId<HTMLParagraphElement>("lost");
 const wave = byId<HTMLDivElement>("wave");
@@ -472,12 +484,55 @@ async function removeArea(areaId: string): Promise<void> {
   render();
 }
 
+async function resizeArea(areaId: string, size: AreaSize): Promise<void> {
+  const area = areaById(areaId);
+  if (!area || (area.size ?? 2) === size) return;
+  area.size = size;
+  // Drawn before the write, so the plan does not show the old size meanwhile.
+  render();
+  await saveArea(area);
+}
+
+/**
+ * Writes each area's place in the list onto it, so the order the inspector
+ * arranged survives a reload. Areas added later have no place yet and follow
+ * in creation order.
+ */
+async function saveAreaOrder(): Promise<void> {
+  const changed: Area[] = [];
+  areas.forEach((area, index) => {
+    if (area.order === index) return;
+    area.order = index;
+    changed.push(area);
+  });
+  await Promise.all(changed.map(saveArea));
+}
+
+/** Trades the places of two areas. The plan, the list and the report follow. */
+async function swapAreas(areaId: string, otherId: string): Promise<void> {
+  const from = areas.findIndex((area) => area.id === areaId);
+  const to = areas.findIndex((area) => area.id === otherId);
+  if (from < 0 || to < 0 || from === to) return;
+  [areas[from], areas[to]] = [areas[to], areas[from]];
+  // Drawn before the write: on the plan a dropped room would otherwise snap
+  // back to its old place and jump once the save is through.
+  render();
+  await saveAreaOrder();
+}
+
+async function shiftArea(areaId: string, by: -1 | 1): Promise<void> {
+  const from = areas.findIndex((area) => area.id === areaId);
+  const other = areas[from + by];
+  if (from >= 0 && other) await swapAreas(areaId, other.id);
+}
+
 async function moveFinding(findingId: string, areaId: string): Promise<void> {
   const finding = findingById(findingId);
   if (!finding || !areaById(areaId) || finding.areaId === areaId) return;
   refile(finding, areaId);
-  await saveFinding(finding);
+  // Drawn before the write, so a dropped pin stays where it was dropped.
   render();
+  await saveFinding(finding);
   sync(false);
 }
 
@@ -1573,12 +1628,52 @@ function selectFinding(id: string, scrollCard: boolean): void {
   }
 }
 
-const map = createMap(tilesHost, {
+const mapHandlers: MapHandlers = {
   onRename: (areaId, name) => void renameArea(areaId, name),
   onRemove: (areaId) => void removeArea(areaId),
   onSelectPin: (id) => selectFinding(id, true),
   onMove: (findingId, areaId) => void moveFinding(findingId, areaId),
-});
+  onResize: (areaId, size) => void resizeArea(areaId, size),
+  onShift: (areaId, by) => void shiftArea(areaId, by),
+  onSwap: (areaId, otherId) => void swapAreas(areaId, otherId),
+};
+
+type MapViewName = "plan" | "list";
+const MAP_VIEW_KEY = "plumb.mapView";
+const mapViews: Record<MapViewName, MapView> = {
+  plan: createPlan(planHost, mapHandlers),
+  list: createMap(tilesHost, mapHandlers),
+};
+let mapView: MapViewName =
+  localStorage.getItem(MAP_VIEW_KEY) === "list" ? "list" : "plan";
+
+/** The site map as the rest of the app sees it: both views, kept in step. */
+const map: MapView = {
+  update(tiles, selected) {
+    mapViews.plan.update(tiles, selected);
+    mapViews.list.update(tiles, selected);
+  },
+  // A name is edited in the view that is on screen.
+  editName: (areaId) => mapViews[mapView].editName(areaId),
+};
+
+function showMapView(view: MapViewName): void {
+  mapView = view;
+  mapPanel.dataset.view = view;
+  viewPlanButton.setAttribute("aria-pressed", String(view === "plan"));
+  viewListButton.setAttribute("aria-pressed", String(view === "list"));
+}
+
+for (const [button, view] of [
+  [viewPlanButton, "plan"],
+  [viewListButton, "list"],
+] as const) {
+  button.addEventListener("click", () => {
+    showMapView(view);
+    localStorage.setItem(MAP_VIEW_KEY, view);
+  });
+}
+showMapView(mapView);
 
 function renderMap(): void {
   map.update(mapTiles(), selectedId);
