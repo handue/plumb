@@ -13,6 +13,9 @@ inference.
 
 **Try it:** https://plumb-2ae89.web.app (Chrome desktop, no login).
 
+The app can be installed from Chrome's address bar (or the **Install app**
+button) and then opens in its own window, with or without a network.
+
 ## Testing the hosted demo
 
 1. Open https://plumb-2ae89.web.app once while online, in Chrome desktop 148
@@ -45,17 +48,18 @@ offline they are saved and structured on reconnect.
    scale. If the model reads an area wrong, fix it: add an area, rename one
    (renaming to an existing name merges the two), drag a pin to another
    room, or pick the area on the finding's card. Rooms can also be resized
-   in three steps and swapped by dragging one onto another. The **List**
-   button shows the same areas as plain tiles.
+   in three steps and swapped by dragging one onto another. The **3D**,
+   **2D** and **List** buttons show the same areas as an isometric plan, a
+   flat plan or plain tiles.
 4. **Attach photos.** Pick image files or use the camera. Photos are
    downscaled in the browser to at most 1280 px, stored as JPEG in IndexedDB
    and need no connection.
 5. **Reconnect.** Cloud Gemini writes the report sentence, assigns a severity
    (Low, Moderate, High) and flags water and safety issues. Each room takes
    the color of its worst finding.
-6. **Report.** One page with a summary, the count per area, every finding
-   sorted by severity and its photos, printable or saved as PDF from the
-   browser. It is stamped "Ready for review" once every finding has a severity
+6. **Report.** One page with a short written summary, the count per area,
+   every finding sorted by severity and its photos, printable or saved as
+   PDF from the browser. The summary line says which model wrote it. It is stamped "Ready for review" once every finding has a severity
    from the cloud model; until then it is stamped "Draft".
 
 A routing rail draws every model call on one of two lanes, "On device" or
@@ -91,6 +95,12 @@ Plumb splits the work along that line:
 | Structure a note, online | `PREFER_ON_DEVICE` | Uses the on-device model when the browser has it. Falls back to the cloud on machines without one. |
 | Structure a note, offline | `ONLY_ON_DEVICE` | Never reaches the cloud, so it keeps working with the network off. |
 | Polish wording and assign severity | `ONLY_IN_CLOUD` | A judgment call that waits for a connection instead of falling back to the on-device model. |
+| Visit summary at the top of the report | `PREFER_IN_CLOUD` | The cloud writes it when there is a connection. If the cloud call fails, the SDK falls back to the on-device model. |
+
+The summary has one more rule. The SDK tries the cloud before it falls back,
+so while the browser is offline, or with **Simulate offline** on, Plumb asks
+the on-device model directly (`ONLY_ON_DEVICE`) and marks the result as a
+draft written on the device. Back online, a cloud summary replaces it.
 
 The app reads `response.inferenceSource` from the SDK and shows which tier
 answered each call, with the latency measured in the browser.
@@ -119,21 +129,29 @@ Two details in the code keep the split honest:
 
 Measured with Chrome 158 on one Mac laptop, using the same prompt and schema
 as the app, on a 30-note test set across four visit types (warehouse,
-restaurant, construction, rental). One run, so treat the figures as a
-snapshot, not a benchmark.
+restaurant, construction, rental). Treat the figures as a snapshot, not a
+benchmark.
 
-| Field | Correct |
-|---|---|
-| Area (free text, matched after normalizing) | 93% |
-| Item | 100% |
-| Size, including "no size" | 100% |
-| Water flag | 97% |
-| Valid JSON | 100% |
+| Field | Gemini Nano 4 (three runs) | Gemini Nano, previous model (one run) |
+|---|---|---|
+| Area (free text, matched after normalizing) | 83% to 90% | 93% |
+| Item | 100% | 100% |
+| Size, including "no size" | 100% | 100% |
+| Water flag | 93% to 97% | 97% |
+| Valid JSON | 100% | 100% |
+| Median latency per note | about 1.25 s | about 2.7 s |
 
-Median latency was about 2.7 s per note and the 95th percentile about 3.4 s.
-The first on-device call after a page load can take around half a minute
-while Chrome loads the model into memory, so the app makes one warm-up call
-at startup and shows it in the routing log.
+"Gemini Nano 4" is the model Chrome downloads with the
+`Gemma 4 for Built-in AI` flag enabled, which the hackathon FAQ asks for.
+"Previous model" is the one Chrome 158 uses with the flag at its default.
+The app was tuned on the previous model and runs on both. On Nano 4 the
+95th percentile was about 1.3 s.
+
+The first on-device call after a page load can take longer while Chrome
+loads the model into memory (around half a minute on the previous model), so
+the app makes one warm-up call at startup and shows it in the routing log.
+
+The tuning below was done and measured on the previous model.
 
 Three things moved these numbers during tuning:
 
@@ -148,10 +166,13 @@ Three things moved these numbers during tuning:
   constrained by it, and the prompt is shorter. Across all three changes,
   median latency went from about 3.6 s to about 2.7 s.
 
-The area misses that remain are places named only as part of the item ("bar
-ice machine", "balcony railing"), which the model files under General. That
-is what the manual area controls are for. The one water-flag miss was an oil
-spill flagged as water related. The test notes and the harness are not
+The area misses that remain are mostly notes that name no place, or name it
+only as part of the item ("bar ice machine", "balcony railing"). The
+previous model files these under General; Nano 4 more often guesses one of
+the areas that already exist ("forklift charging station" went to Loading
+dock). That is what the manual area controls are for. The water-flag misses
+were an oil spill flagged as water related on the previous model, and "no
+hot water" not flagged on Nano 4. The test notes and the harness are not
 included in this repository.
 
 The cloud model for the polish step is read from Firebase Remote Config
