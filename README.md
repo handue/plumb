@@ -41,7 +41,9 @@ offline they are saved and structured on reconnect.
 2. **Capture.** Type a short note such as `storage rack upright bent about 6
    inches near aisle 3`. The note is saved to IndexedDB first, then
    structured into fields (area, item, issue, size and unit, water flag) by
-   the on-device model.
+   the on-device model. With no connection, the on-device model also drafts
+   the report sentence, a severity and the flags. Everything it drafts is
+   marked **Draft**.
 3. **Areas appear from your notes.** There is no fixed floor plan. The area
    each note names becomes a room on the site plan, and the finding is
    pinned inside it. The plan is a schematic drawn from the notes, not to
@@ -55,8 +57,9 @@ offline they are saved and structured on reconnect.
    downscaled in the browser to at most 1280 px, stored as JPEG in IndexedDB
    and need no connection.
 5. **Reconnect.** Cloud Gemini writes the report sentence, assigns a severity
-   (Low, Moderate, High) and flags water and safety issues. Each room takes
-   the color of its worst finding.
+   (Low, Moderate, High) and flags water and safety issues. Its answer
+   replaces the device's draft, and the card says where the two differ.
+   Each room takes the color of its worst finding.
 6. **Report.** One page with a short written summary, the count per area,
    every finding sorted by severity and its photos, printable or saved as
    PDF from the browser. The summary line says which model wrote it. It is stamped "Ready for review" once every finding has a severity
@@ -87,14 +90,16 @@ log.
 
 On site there is often no connection, so anything that has to work during
 the visit must run on the device. Judging how serious a defect is, and
-writing it up clearly, is a harder task that is left to a cloud model.
+writing it up clearly, is a harder task: the device drafts it so the
+inspector has priorities on site, and a cloud model confirms it.
 Plumb splits the work along that line:
 
 | Step | Inference mode | Why |
 |---|---|---|
 | Structure a note, online | `PREFER_ON_DEVICE` | Uses the on-device model when the browser has it. Falls back to the cloud on machines without one. |
 | Structure a note, offline | `ONLY_ON_DEVICE` | Never reaches the cloud, so it keeps working with the network off. |
-| Polish wording and assign severity | `ONLY_IN_CLOUD` | A judgment call that waits for a connection instead of falling back to the on-device model. |
+| Draft the wording, severity and flags, offline | `ONLY_ON_DEVICE` | Gives priorities and a readable draft report with no connection. Never shown without the word Draft. |
+| Confirm the wording and assign the severity | `ONLY_IN_CLOUD` | The judgment the report counts. It waits for a connection instead of falling back to the on-device model. |
 | Visit summary at the top of the report | `PREFER_IN_CLOUD` | The cloud writes it when there is a connection. If the cloud call fails, the SDK falls back to the on-device model. |
 
 The summary has one more rule. The SDK tries the cloud before it falls back,
@@ -146,6 +151,22 @@ benchmark.
 "Previous model" is the one Chrome 158 uses with the flag at its default.
 The app was tuned on the previous model and runs on both. On Nano 4 the
 95th percentile was about 1.3 s.
+
+### How often the cloud keeps the device's draft
+
+The same 30 notes, entered in one warehouse visit with **Simulate offline**
+on and then reconnected (Gemini Nano 4 drafts, `gemini-3.5-flash-lite`
+confirms, one run):
+
+| Part of the draft | Cloud kept it |
+|---|---|
+| Severity | 21 of 30 |
+| Safety flag | 21 of 30 |
+| Water flag | 30 of 30 |
+
+So the device's draft is useful on site, and about one severity in three
+changes once the cloud reviews it. That is the case for doing both. The
+dock shows the same count for the current visit.
 
 The first on-device call after a page load can take longer while Chrome
 loads the model into memory (around half a minute on the previous model), so
