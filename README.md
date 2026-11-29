@@ -42,8 +42,8 @@ offline they are saved and structured on reconnect.
    inches near aisle 3`. The note is saved to IndexedDB first, then
    structured into fields (area, item, issue, size and unit, water flag) by
    the on-device model. With no connection, the on-device model also drafts
-   the report sentence, a severity and the flags. Everything it drafts is
-   marked **Draft**.
+   the report sentence, a severity, the flags and a recommended action.
+   Everything it drafts is marked **Draft**.
 3. **Areas appear from your notes.** There is no fixed floor plan. The area
    each note names becomes a room on the site plan, and the finding is
    pinned inside it. The plan is a schematic drawn from the notes, not to
@@ -57,7 +57,8 @@ offline they are saved and structured on reconnect.
    downscaled in the browser to at most 1280 px, stored as JPEG in IndexedDB
    and need no connection.
 5. **Reconnect.** Cloud Gemini writes the report sentence, assigns a severity
-   (Low, Moderate, High) and flags water and safety issues. Its answer
+   (Low, Moderate, High), flags water and safety issues and gives one
+   recommended action for whoever acts on the report. Its answer
    replaces the device's draft, and the card says where the two differ.
    Each room takes the color of its worst finding.
 6. **Report.** One page with a short written summary, the count per area,
@@ -98,7 +99,7 @@ Plumb splits the work along that line:
 |---|---|---|
 | Structure a note, online | `PREFER_ON_DEVICE` | Uses the on-device model when the browser has it. Falls back to the cloud on machines without one. |
 | Structure a note, offline | `ONLY_ON_DEVICE` | Never reaches the cloud, so it keeps working with the network off. |
-| Draft the wording, severity and flags, offline | `ONLY_ON_DEVICE` | Gives priorities and a readable draft report with no connection. Never shown without the word Draft. |
+| Draft the wording, severity, flags and action, offline | `ONLY_ON_DEVICE` | Gives priorities and a readable draft report with no connection. Never shown without the word Draft. |
 | Confirm the wording and assign the severity | `ONLY_IN_CLOUD` | The judgment the report counts. It waits for a connection instead of falling back to the on-device model. |
 | Visit summary at the top of the report | `PREFER_IN_CLOUD` | The cloud writes it when there is a connection. If the cloud call fails, the SDK falls back to the on-device model. |
 
@@ -160,12 +161,13 @@ confirms, one run):
 
 | Part of the draft | Cloud kept it |
 |---|---|
-| Severity | 21 of 30 |
-| Safety flag | 21 of 30 |
-| Water flag | 30 of 30 |
+| Severity | 22 of 30 |
+| Safety flag | 24 of 30 |
+| Water flag | 29 of 30 |
 
-So the device's draft is useful on site, and about one severity in three
-changes once the cloud reviews it. That is the case for doing both. The
+So the device's draft is useful on site, and about one severity in four
+changes once the cloud reviews it. Recommended actions are not scored: they
+are suggestions, and the report says so. That is the case for doing both. The
 dock shows the same count for the current visit.
 
 The first on-device call after a page load can take longer while Chrome

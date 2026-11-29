@@ -22,6 +22,7 @@ import {
   GENERAL_AREA,
   parseExtraction,
   parsePhotoSuggestion,
+  actionOf,
   parsePolish,
   parseSummary,
   PHOTO_PROMPT,
@@ -2298,6 +2299,12 @@ function renderCard(finding: Finding): HTMLLIElement {
       for (const flag of flags) list.append(el("li", undefined, flag));
       body.append(list);
     }
+    const action = actionOf(finding.polish);
+    if (action) {
+      const line = el("p", "card-action");
+      line.append(el("b", undefined, "Recommended action: "), action);
+      body.append(line);
+    }
     // Said only where the cloud's severity or safety flag differs.
     const changes = finding.draft ? draftChanges(finding.draft, finding.polish) : [];
     if (changes.length > 0) {
@@ -2323,6 +2330,13 @@ function renderCard(finding: Finding): HTMLLIElement {
         const list = el("ul", "flags flags-draft");
         for (const flag of flags) list.append(el("li", undefined, `Draft: ${flag}`));
         body.append(list);
+      }
+      // Part of the draft: the block carries the Draft tag.
+      const action = actionOf(draft);
+      if (action) {
+        const line = el("p", "card-action");
+        line.append(el("b", undefined, "Draft action: "), action);
+        body.append(line);
       }
       card.append(body);
     }

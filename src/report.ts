@@ -1,4 +1,4 @@
-import { draftChanges, SEVERITIES, type Severity } from "./ai/schema";
+import { actionOf, draftChanges, SEVERITIES, type Severity } from "./ai/schema";
 import type { Preset } from "./presets";
 import type { Area, Finding, Photo, Visit, VisitSummary } from "./store";
 
@@ -245,6 +245,13 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
     if (finding.polish?.safety_flag) flags.push("Safety concern");
     if (finding.polish?.water_flag) flags.push("Water related");
     if (flags.length > 0) body.append(el("p", "paper-flags", flags.join(", ")));
+    const action = finding.polish ? actionOf(finding.polish) : "";
+    if (action) {
+      const line = el("p", "paper-action");
+      line.append(el("b", undefined, "Recommended action: "), action);
+      body.append(line);
+    }
+    const draftAction = draft ? actionOf(draft) : "";
     if (draft) {
       const draftFlags = [
         ...(draft.safety_flag ? ["Safety concern"] : []),
@@ -253,11 +260,16 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
       if (draftFlags.length > 0) {
         body.append(el("p", "paper-flags", `Draft flags: ${draftFlags.join(", ")}`));
       }
+      if (draftAction) {
+        const line = el("p", "paper-action");
+        line.append(el("b", undefined, "Draft action: "), draftAction);
+        body.append(line);
+      }
       body.append(
         el(
           "p",
           "paper-note",
-          "Draft wording and severity from the on-device model. Not reviewed by the cloud yet.",
+          `Draft wording${draftAction ? ", severity and action" : " and severity"} from the on-device model. Not reviewed by the cloud yet.`,
         ),
       );
     }
@@ -311,16 +323,23 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
   const changed = compared.filter(
     (finding) => draftChanges(finding.draft!, finding.polish!).length > 0,
   ).length;
+  // Findings stored before the action field existed have none to attribute.
+  const cloudWrote = polished.some((finding) => finding.polish && actionOf(finding.polish))
+    ? "Report wording, severity and recommended actions"
+    : "Report wording and severity";
+  const deviceDrafted = drafted.some((finding) => finding.draft && actionOf(finding.draft))
+    ? "a draft sentence, severity and action"
+    : "a draft sentence and severity";
   const provenance = [
     `${onDevice} of ${plural(structured, "structured note")} ${onDevice === 1 ? "was" : "were"} turned into fields on the inspector's device${how.length > 0 ? `, ${how.join(" and ")}` : ""}.`,
     polished.length === 0
-      ? "Report wording and severity are added by Gemini in the cloud once there is a connection."
+      ? "Report wording, severity and recommended actions are added by Gemini in the cloud once there is a connection."
       : waiting === 0
-        ? "Report wording and severity were written by Gemini in the cloud. Both steps ran through Firebase AI Logic."
-        : `Report wording and severity for ${polished.length} of ${plural(findings.length, "finding")} were written by Gemini in the cloud; the rest show the captured fields${drafted.length > 0 ? " or a device draft" : ""} and are marked Not reviewed${drafted.length > 0 ? " or Draft" : ""}. Both steps ran through Firebase AI Logic.`,
+        ? `${cloudWrote} were written by Gemini in the cloud. Both steps ran through Firebase AI Logic.`
+        : `${cloudWrote} for ${polished.length} of ${plural(findings.length, "finding")} were written by Gemini in the cloud; the rest show the captured fields${drafted.length > 0 ? " or a device draft" : ""} and are marked Not reviewed${drafted.length > 0 ? " or Draft" : ""}. Both steps ran through Firebase AI Logic.`,
     ...(drafted.length > 0
       ? [
-          `${plural(drafted.length, "finding")} ${drafted.length === 1 ? "has" : "have"} a draft sentence and severity written by the on-device model with no connection${simulatedNote(drafted)}, waiting for the cloud review.`,
+          `${plural(drafted.length, "finding")} ${drafted.length === 1 ? "has" : "have"} ${deviceDrafted} written by the on-device model with no connection${simulatedNote(drafted)}, waiting for the cloud review.`,
         ]
       : compared.length > 0
         ? [
@@ -343,7 +362,7 @@ export function renderReport(paper: HTMLElement, data: ReportData): void {
             : "Photos were attached by the inspector and were not analyzed by a model.",
         ]
       : []),
-    "Severity is a model's suggestion. An inspector should review this report before it is sent.",
+    "Severity and recommended actions are a model's suggestions. An inspector should review this report before it is sent.",
   ];
   paper.append(
     el("h2", "paper-heading paper-heading-small", "How this report was produced"),

@@ -1969,6 +1969,19 @@ main {
   letter-spacing: 0.04em;
 }
 
+.card-action {
+  max-width: 62ch;
+  margin-top: 0.4375rem;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.card-action b {
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .card-change {
   margin-top: 0.4375rem;
   color: var(--muted);
@@ -2722,6 +2735,12 @@ th {
   margin-top: 0.25rem;
   font-weight: 600;
   font-size: 0.875rem;
+}
+
+.paper-action {
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
 }
 
 .paper-note {

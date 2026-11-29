@@ -140,7 +140,19 @@ export interface Polish {
   severity: Severity;
   water_flag: boolean;
   safety_flag: boolean;
+  /** One suggested next step for whoever acts on the report. "" if none. */
+  action: string;
 }
+
+/**
+ * The suggested next step of a judgment, or "" if it has none. Findings
+ * stored before the field existed have no action at all.
+ */
+export function actionOf(judgment: { action?: unknown }): string {
+  return typeof judgment.action === "string" ? judgment.action.trim() : "";
+}
+
+const ACTION_MAX_LENGTH = 240;
 
 export const POLISH_SCHEMA = {
   type: "object",
@@ -149,12 +161,13 @@ export const POLISH_SCHEMA = {
     severity: { type: "string", enum: [...SEVERITIES] },
     water_flag: { type: "boolean" },
     safety_flag: { type: "boolean" },
+    action: { type: "string" },
   },
-  required: ["sentence", "severity", "water_flag", "safety_flag"],
+  required: ["sentence", "severity", "water_flag", "safety_flag", "action"],
   additionalProperties: false,
 };
 
-export const POLISH_INSTRUCTIONS = `You are a site inspection report editor. You receive the visit type, one finding as JSON and the inspector's original note. Write one or two clear sentences for the report. Assign a severity. High: immediate danger to people or to the structure, or active water damage. Moderate: a defect or hazard that needs repair soon but is not an immediate danger, such as a trip hazard or a worn part. Low: cosmetic issues and routine maintenance. Set water_flag for leaks, damp or mold, and safety_flag for electrical, fire, structural or fall hazards. Use the given Area as the location and do not name a different one. Do not invent details that are not in the note.`;
+export const POLISH_INSTRUCTIONS = `You are a site inspection report editor. You receive the visit type, one finding as JSON and the inspector's original note. Write one or two clear sentences for the report. Assign a severity. High: immediate danger to people or to the structure, or active water damage. Moderate: a defect or hazard that needs repair soon but is not an immediate danger, such as a trip hazard or a worn part. Low: cosmetic issues and routine maintenance. Set water_flag for leaks, damp or mold, and safety_flag for electrical, fire, structural or fall hazards. Use the given Area as the location and do not name a different one. Do not invent details that are not in the note. In action, give one short, practical next step for the person who will act on the report, written as an instruction of at most about 20 words, for example "Unload the rack, tag it out of use and replace the upright." Base it only on the note and the fields: no standards, codes, regulations, part numbers, costs or time limits, and no facts that are not in the note. If the note describes nothing that still needs doing, return an empty string for action.`;
 
 /**
  * The per-call prompt of the polish step. The on-device draft of the same
@@ -286,6 +299,12 @@ export function parseExtraction(text: string): Extraction {
   };
 }
 
+/** Cuts an over-long action at a word boundary and marks the cut. */
+function capAction(action: string): string {
+  if (action.length <= ACTION_MAX_LENGTH) return action;
+  return `${action.slice(0, ACTION_MAX_LENGTH).replace(/\s+\S*$/, "")}…`;
+}
+
 /** Parses and validates model output. Throws if it does not match. */
 export function parsePolish(text: string): Polish {
   const data: unknown = JSON.parse(text);
@@ -303,5 +322,7 @@ export function parsePolish(text: string): Polish {
     severity: data.severity as Severity,
     water_flag: data.water_flag,
     safety_flag: data.safety_flag,
+    // Answers stored before the field existed have none.
+    action: capAction(actionOf(data).replace(/\s+/g, " ")),
   };
 }
